@@ -4,9 +4,10 @@ mod model;
 mod protocol;
 
 use std::sync::Mutex;
+use std::time::Duration;
 
 use model::*;
-use tauri::State;
+use tauri::{Manager, State, webview::PageLoadEvent};
 
 struct AppState {
     session: Mutex<bus::Session>,
@@ -136,6 +137,23 @@ pub fn run() {
             app_target,
             open_external
         ])
+        .on_page_load(|webview, payload| {
+            if payload.event() == PageLoadEvent::Finished {
+                let window = webview.window();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        })
+        .setup(|app| {
+            let app = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(8));
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                }
+            });
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("启动小R舵机失败");
 }

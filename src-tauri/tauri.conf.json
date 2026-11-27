@@ -12,12 +12,14 @@
   "app": {
     "windows": [
       {
-        "title": "小R舵机",
+        "title": "小R总线舵机调试终端",
         "width": 1280,
         "height": 820,
         "minWidth": 1024,
         "minHeight": 680,
-        "resizable": true
+        "resizable": true,
+        "visible": false,
+        "backgroundColor": "#F5F6F8"
       }
     ],
     "security": {

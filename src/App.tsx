@@ -359,7 +359,7 @@ export function App() {
       {task && <DownloadDialog task={task} />}
       {!active && (
         <header className="topbar">
-          <div className="brand"><div className="brand-mark">R</div><strong>小R舵机</strong><span className={appUpdate ? "version warn" : "version"}>{appUpdate ? `${__APP_VERSION__} → ${appUpdate.version}` : __APP_VERSION__}</span></div>
+          <div className="brand"><div className="brand-mark">R</div><strong>小R总线舵机调试终端</strong><span className={appUpdate ? "version warn" : "version"}>{appUpdate ? `${__APP_VERSION__} → ${appUpdate.version}` : __APP_VERSION__}</span></div>
           <nav className="tabs" role="radiogroup" aria-label="页面">
             <button type="button" role="radio" aria-checked={page === "shelf"} className={page === "shelf" ? "tab on" : "tab"} onClick={() => setPage("shelf")}>舵机</button>
             <button type="button" role="radio" aria-checked={page === "subscribe"} className={page === "subscribe" ? "tab on" : "tab"} onClick={() => setPage("subscribe")}>
@@ -629,7 +629,14 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
   return (
     <div className="bench">
       <header className="toolbar">
-        <div className="leading"><button type="button" className="back" onClick={onBack}>舵机</button></div>
+        <div className="leading">
+          <button type="button" className="back" onClick={onBack}>
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M12.5 4.5 7 10l5.5 5.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            返回
+          </button>
+        </div>
         <h1>{info.name}</h1>
         <div className="trailing">
           <select aria-label="端口" value={port} onChange={(event) => setPort(event.target.value)} disabled={connected}>
