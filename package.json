@@ -1,0 +1,29 @@
+{
+  "name": "xr-servo-tauri",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k -n ext,app \"npm run serve:extensions\" \"tauri dev\"",
+    "serve:extensions": "serve extensions -l 8787 --cors --no-clipboard",
+    "vite:dev": "vite",
+    "vite:build": "vite build",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.8.0",
+    "fflate": "^0.8.3",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.8.4",
+    "@types/react": "^19.1.12",
+    "@types/react-dom": "^19.1.9",
+    "@vitejs/plugin-react": "^5.0.2",
+    "concurrently": "^9.2.1",
+    "serve": "^14.2.4",
+    "typescript": "^5.9.2",
+    "vite": "^7.1.5"
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "extensions": [
+    {
+      "id": "xr-3230",
+      "name": "XR-3230",
+      "version": "1.0.0",
+      "description": "飞特总线舵机。参数表可读写，监控包含电流。",
+      "url": "xr-3230/extension.js",
+      "cover": "xr-3230/cover.png",
+      "capabilities": ["位置", "速度", "负载", "电压", "温度", "电流"]
+    },
+    {
+      "id": "xr-d029",
+      "name": "XR-D029",
+      "version": "1.0.0",
+      "description": "飞特总线舵机。参数可读写，监控不含电流通道。",
+      "url": "xr-d029/extension.js",
+      "cover": "xr-d029/cover.png",
+      "capabilities": ["位置", "速度", "负载", "电压", "温度"]
+    },
+    {
+      "id": "xr-s270",
+      "name": "XR-S270",
+      "version": "1.0.0",
+      "description": "德晟总线舵机。可改 ID、波特率，并可恢复出厂。",
+      "url": "xr-s270/extension.js",
+      "cover": "xr-s270/cover.png",
+      "capabilities": ["位置", "速度", "扭矩", "电压", "温度", "电流"]
+    },
+    {
+      "id": "xr-s270e",
+      "name": "XR-S270E",
+      "version": "1.0.0",
+      "description": "德晟总线舵机。可设置中值，改 ID、波特率，并可恢复出厂。",
+      "url": "xr-s270e/extension.js",
+      "cover": "xr-s270e/cover.png",
+      "capabilities": ["位置", "速度", "扭矩", "电压", "温度", "电流", "中值"]
+    },
+    {
+      "id": "xr-sy15a",
+      "name": "XR-SY15A",
+      "version": "1.0.0",
+      "description": "幻尔总线舵机。参数表可读写，监控包含电流。",
+      "url": "xr-sy15a/extension.js",
+      "cover": "xr-sy15a/cover.png",
+      "capabilities": ["位置", "速度", "电压", "温度", "电流"]
+    },
+    {
+      "id": "xr-s270g",
+      "name": "XR-S270G",
+      "version": "1.0.0",
+      "description": "协议 2 舵机。可设置中值，修改后会保存参数。",
+      "url": "xr-gdc/extension.js",
+      "cover": "xr-gdc/cover.png",
+      "capabilities": ["位置", "速度", "电压", "温度", "电流", "中值"]
+    },
+    {
+      "id": "xr-s270gab",
+      "name": "XR-S270GAB",
+      "version": "1.0.0",
+      "description": "瑞晟协议舵机。可改 ID、波特率和扭矩，修改后保存参数。",
+      "url": "xr-s270gab/extension.js",
+      "cover": "xr-s270gab/cover.png",
+      "capabilities": ["位置", "速度", "电压", "温度"]
+    }
+  ]
+}

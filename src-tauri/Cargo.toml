@@ -1,0 +1,28 @@
+[package]
+name = "xr-servo-tauri"
+version = "0.1.0"
+edition = "2021"
+description = "小R舵机调试软件"
+
+[lib]
+name = "xr_servo_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serialport = "4"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+boa_engine = "0.20"
+open = "5"
+thiserror = "2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,298 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Catalog {
+    #[serde(default)]
+    pub schema: u32,
+    pub extensions: Vec<CatalogEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogEntry {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub url: String,
+    pub cover: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionInfo {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    #[serde(default)]
+    pub cover: String,
+    pub baudrates: Vec<u32>,
+    pub default_baud: u32,
+    #[serde(default)]
+    pub scan: ScanRange,
+    pub broadcast_id: u8,
+    pub protocol: ProtocolSpec,
+    pub motion: MotionSpec,
+    pub registers: Vec<RegisterDef>,
+    #[serde(default)]
+    pub operations: Operations,
+    #[serde(default)]
+    pub resources: Vec<ResourceLink>,
+    #[serde(default)]
+    pub extra_actions: Vec<ExtraAction>,
+    /// 控制页按钮。`group` 为 `motion` 或 `config`，`input` 为 `id` 或 `baud`。
+    #[serde(default)]
+    pub buttons: Vec<UiButton>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiButton {
+    pub id: String,
+    pub group: String,
+    pub label: String,
+    #[serde(default)]
+    pub input: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanRange {
+    pub from: u8,
+    pub to: u8,
+}
+
+impl Default for ScanRange {
+    fn default() -> Self {
+        Self { from: 0, to: 253 }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtocolSpec {
+    /// `v1` 是飞特 / 德晟 / 幻尔这一类帧，`v2` 是 GDC 使用的协议 2，`custom` 交给扩展函数。
+    pub family: String,
+    #[serde(default)]
+    pub tx_header: Vec<u8>,
+    #[serde(default)]
+    pub rx_header: Vec<u8>,
+    #[serde(default = "default_endian")]
+    pub endian: String,
+}
+
+fn default_endian() -> String {
+    "little".into()
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionSpec {
+    pub min: f64,
+    pub max: f64,
+    pub center: f64,
+    #[serde(default)]
+    pub speed: Option<f64>,
+    #[serde(default)]
+    pub accel: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterDef {
+    pub address: u16,
+    pub name: String,
+    #[serde(default)]
+    pub area: String,
+    pub access: String,
+    pub size: u8,
+    #[serde(default)]
+    pub signed: bool,
+    #[serde(default)]
+    pub sign_bit: Option<u8>,
+    #[serde(default = "one_scale")]
+    pub scale: f64,
+    #[serde(default)]
+    pub unit: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub chart: bool,
+    #[serde(default = "yes")]
+    pub chart_default: bool,
+    #[serde(default)]
+    pub gauge: Option<GaugeSpec>,
+}
+
+fn one_scale() -> f64 {
+    1.0
+}
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GaugeSpec {
+    pub min: f64,
+    pub max: f64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Operations {
+    #[serde(default, rename = "move")]
+    pub move_to: Option<MoveOp>,
+    #[serde(default)]
+    pub torque_on: Option<ByteWrite>,
+    #[serde(default)]
+    pub torque_off: Option<ByteWrite>,
+    #[serde(default)]
+    pub set_center: Option<ByteWrite>,
+    #[serde(default)]
+    pub unlock_eprom: Option<ByteWrite>,
+    #[serde(default)]
+    pub lock_eprom: Option<ByteWrite>,
+    #[serde(default)]
+    pub set_id: Option<IdOp>,
+    #[serde(default)]
+    pub set_baud: Option<BaudOp>,
+    #[serde(default)]
+    pub factory_reset: Option<ByteWrite>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveOp {
+    pub address: u16,
+    pub fields: Vec<MoveField>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveField {
+    #[serde(default)]
+    pub field: String,
+    #[serde(default)]
+    pub size: u8,
+    #[serde(default)]
+    pub signed: bool,
+    #[serde(default, rename = "const")]
+    pub constant: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ByteWrite {
+    pub address: u16,
+    #[serde(default)]
+    pub data: Vec<u8>,
+    /// `position` 时用当前滑条位置按 size 组字节。
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub size: u8,
+    #[serde(default)]
+    pub signed: bool,
+    /// `same`、`broadcast`、`new`
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub follow: Vec<ByteWrite>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdOp {
+    pub address: u16,
+    pub size: u8,
+    #[serde(default)]
+    pub unlock: bool,
+    /// `new` 表示用新 ID 再锁 EPROM。
+    #[serde(default)]
+    pub relock: String,
+    #[serde(default)]
+    pub follow: Vec<ByteWrite>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BaudOp {
+    pub address: u16,
+    pub size: u8,
+    /// `index`、`div100`、`raw`、`map`
+    pub encode: String,
+    #[serde(default)]
+    pub index_base: i32,
+    #[serde(default)]
+    pub map: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    pub unlock: bool,
+    /// `switch` 立刻改本机串口，`reboot` 只提示重新上电。
+    #[serde(default)]
+    pub apply: String,
+    #[serde(default)]
+    pub follow: Vec<ByteWrite>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtraAction {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub writes: Vec<ByteWrite>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceLink {
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterValue {
+    pub address: u16,
+    pub value: Option<f64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sample {
+    pub address: u16,
+    pub role: String,
+    pub name: String,
+    pub value: f64,
+    pub unit: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionResult {
+    pub message: String,
+    pub switched_baud: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JsRecipe {
+    #[serde(default)]
+    pub writes: Vec<ByteWrite>,
+    #[serde(default)]
+    pub transfer: Option<JsTransfer>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JsTransfer {
+    pub tx: Vec<u8>,
+    #[serde(default = "yes")]
+    pub expect_response: bool,
+}
