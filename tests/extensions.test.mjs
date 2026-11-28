@@ -41,9 +41,9 @@ test('custom two-byte algorithm, wide IDs/addresses, escaping and float offset',
 test('package round trip preserves project, custom hooks, tests, resources, unknown assets',()=>{
  const p=project.newProject();p.hooks.calculateCheck='return [bytes.length & 255];';p.checksum.kind='custom';p.tests=[{name:'ping',request:{operation:'ping',args:{id:1}},chunks:[]}];
  const source=project.compileProject(p),assets={'resources/manual.txt':strToU8('文档'),'cover.png':new Uint8Array([1,2,3]),'vendor/note.bin':new Uint8Array([9])};
- const pack=packages.projectPackage(p,source,assets),back=packages.decodePackage(packages.encodePackage(pack),'0.1.0');
+ const pack=packages.projectPackage(p,source,assets),back=packages.decodePackage(packages.encodePackage(pack),'0.2.0');
  assert.deepEqual(back.project,p);assert.equal(back.source,source);assert.deepEqual(back.tests,p.tests);assert.deepEqual(back.assets['vendor/note.bin'],assets['vendor/note.bin']);
- const twice=packages.decodePackage(packages.encodePackage(back),'0.1.0');assert.deepEqual(twice.assets['resources/manual.txt'],assets['resources/manual.txt']);
+ const twice=packages.decodePackage(packages.encodePackage(back),'0.2.0');assert.deepEqual(twice.assets['resources/manual.txt'],assets['resources/manual.txt']);
 });
 test('escaped reserved data and an escape split across input chunks',()=>{
  const p=project.newProject();p.escape={enabled:true,byte:125,xor:32,reserved:[125,254]};
@@ -56,9 +56,10 @@ test('escaped reserved data and an escape split across input chunks',()=>{
 });
 test('reject incompatible versions, traversal and invalid form data; legacy packages remain valid',()=>{
  const p=project.newProject(),source=project.compileProject(p),pack=packages.projectPackage(p,source);
- const newer={...pack,manifest:{...pack.manifest,apiVersion:99}};assert.throws(()=>packages.decodePackage(packages.encodePackage(newer),'0.1.0'),/版本/);
- assert.throws(()=>packages.decodePackage(zipSync({'../evil':strToU8('x'),'extension.js':strToU8(source)}),'0.1.0'),/路径/);
- assert.equal(packages.decodePackage(zipSync({'old/extension.js':strToU8('globalThis.Extension = class {getInfo(){}}')}),'0.1.0').manifest,undefined);
+ assert.throws(()=>packages.decodePackage(packages.encodePackage(pack),'0.1.0'),/需要软件 0.2.0/);
+ const newer={...pack,manifest:{...pack.manifest,apiVersion:99}};assert.throws(()=>packages.decodePackage(packages.encodePackage(newer),'0.2.0'),/版本/);
+ assert.throws(()=>packages.decodePackage(zipSync({'../evil':strToU8('x'),'extension.js':strToU8(source)}),'0.2.0'),/路径/);
+ assert.equal(packages.decodePackage(zipSync({'old/extension.js':strToU8('globalThis.Extension = class {getInfo(){}}')}),'0.2.0').manifest,undefined);
  p.registers.push(structuredClone(p.registers[0]));assert.throws(()=>project.compileProject(p),/重复地址/);
 });
 test('generate foreign protocol fixture for Boa and serial transport regression',async()=>{

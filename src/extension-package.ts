@@ -43,7 +43,7 @@ export function encodePackage(pkg: ExtensionPackage): Uint8Array {
   checkAssets(assets);return zipSync(assets);
 }
 export function projectPackage(project: ExtensionProject, source: string, assets: Record<string,Uint8Array>={}): ExtensionPackage {
-  return {source,assets,project,tests:project.tests,manifest:{formatVersion:1,apiVersion:2,minAppVersion:'0.1.0',id:project.id,version:project.version,entry:'extension.js',project:'project.json',tests:'tests.json'}};
+  return {source,assets,project,tests:project.tests,manifest:{formatVersion:1,apiVersion:2,minAppVersion:'0.2.0',id:project.id,version:project.version,entry:'extension.js',project:'project.json',tests:'tests.json'}};
 }
 export function downloadPackage(pkg: ExtensionPackage, name: string) {
   const zipped=encodePackage(pkg),url=URL.createObjectURL(new Blob([Uint8Array.from(zipped)],{type:'application/octet-stream'}));
