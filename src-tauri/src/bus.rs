@@ -11,6 +11,7 @@ const READ_TIMEOUT: Duration = Duration::from_millis(40);
 const PING_TIMEOUT: Duration = Duration::from_millis(25);
 
 pub struct Loaded {
+    pub runtime: Option<extension::Runtime>,
     pub source: String,
     pub info: ExtensionInfo,
     #[allow(dead_code)]
@@ -20,7 +21,8 @@ pub struct Loaded {
 pub struct Session {
     pub port_name: Option<String>,
     pub baud: u32,
-    port: Option<Box<dyn SerialPort>>,
+    pub(crate) port: Option<Box<dyn SerialPort>>,
+    pub(crate) rx_buffer: Vec<u8>,
     pub loaded: Option<Loaded>,
 }
 
@@ -30,6 +32,7 @@ impl Session {
             port_name: None,
             baud: 115200,
             port: None,
+            rx_buffer: Vec::new(),
             loaded: None,
         }
     }
@@ -46,7 +49,10 @@ pub fn fetch_text(url: &str) -> Result<String, String> {
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|err| err.to_string())?;
-    let response = client.get(url).send().map_err(|err| format!("无法访问 {url}：{err}"))?;
+    let response = client
+        .get(url)
+        .send()
+        .map_err(|err| format!("无法访问 {url}：{err}"))?;
     if !response.status().is_success() {
         return Err(format!("下载失败 {url}：HTTP {}", response.status()));
     }
@@ -58,22 +64,37 @@ pub fn load_extension(session: &mut Session, url: &str) -> Result<ExtensionInfo,
     install_extension(session, &source, url)
 }
 
-pub fn install_extension(session: &mut Session, source: &str, url: &str) -> Result<ExtensionInfo, String> {
+pub fn install_extension(
+    session: &mut Session,
+    source: &str,
+    url: &str,
+) -> Result<ExtensionInfo, String> {
     let mut info = extension::load_info(source)?;
-    if !info.cover.is_empty() && !info.cover.starts_with("http") && !info.cover.starts_with("data:") {
+    if !info.cover.is_empty() && !info.cover.starts_with("http") && !info.cover.starts_with("data:")
+    {
         info.cover = join_url(url, &info.cover);
     }
     session.loaded = Some(Loaded {
+        runtime: if info.api_version == 2 {
+            Some(extension::Runtime::new(source)?)
+        } else {
+            None
+        },
         source: source.to_string(),
         info: info.clone(),
         base_url: url.to_string(),
     });
+    session.rx_buffer.clear();
     Ok(info)
 }
 
 fn join_url(file_url: &str, relative: &str) -> String {
     match file_url.rfind('/') {
-        Some(index) => format!("{}/{}", &file_url[..index], relative.trim_start_matches('/')),
+        Some(index) => format!(
+            "{}/{}",
+            &file_url[..index],
+            relative.trim_start_matches('/')
+        ),
         None => relative.to_string(),
     }
 }
@@ -84,11 +105,33 @@ pub fn list_ports() -> Result<Vec<String>, String> {
 }
 
 pub fn connect(session: &mut Session, name: &str, baud: u32) -> Result<(), String> {
+    let settings = session
+        .loaded
+        .as_ref()
+        .map(|l| l.info.serial.clone())
+        .unwrap_or_default();
     let port = serialport::new(name, baud)
-        .timeout(Duration::from_millis(15))
+        .data_bits(match settings.data_bits {
+            5 => serialport::DataBits::Five,
+            6 => serialport::DataBits::Six,
+            7 => serialport::DataBits::Seven,
+            _ => serialport::DataBits::Eight,
+        })
+        .stop_bits(if settings.stop_bits == 2 {
+            serialport::StopBits::Two
+        } else {
+            serialport::StopBits::One
+        })
+        .parity(match settings.parity.as_str() {
+            "odd" => serialport::Parity::Odd,
+            "even" => serialport::Parity::Even,
+            _ => serialport::Parity::None,
+        })
+        .timeout(Duration::from_millis(5))
         .open()
         .map_err(|err| format!("打开 {name} 失败：{err}"))?;
     session.port = Some(port);
+    session.rx_buffer.clear();
     session.port_name = Some(name.to_string());
     session.baud = baud;
     Ok(())
@@ -96,6 +139,7 @@ pub fn connect(session: &mut Session, name: &str, baud: u32) -> Result<(), Strin
 
 pub fn disconnect(session: &mut Session) {
     session.port = None;
+    session.rx_buffer.clear();
     session.port_name = None;
 }
 
@@ -129,14 +173,25 @@ pub fn read_register(session: &mut Session, id: u8, address: u16) -> Result<f64,
     protocol::decode_number(&bytes, signed, sign_bit, &endian, scale).map_err(show)
 }
 
-fn read_bytes(session: &mut Session, id: u8, address: u16, size: u8, family: &str) -> Result<Vec<u8>, String> {
+fn read_bytes(
+    session: &mut Session,
+    id: u8,
+    address: u16,
+    size: u8,
+    family: &str,
+) -> Result<Vec<u8>, String> {
     if family == "custom" {
         let source = session.loaded.as_ref().unwrap().source.clone();
         let args = serde_json::json!({ "id": id, "address": address, "size": size });
         let recipe = extension::call_recipe(&source, "readRegister", &args.to_string())?
             .ok_or_else(|| "自定义扩展需要实现 readRegister".to_string())?;
         if let Some(transfer) = recipe.transfer {
-            let reply = transfer_raw(session, &transfer.tx, transfer.expect_response, READ_TIMEOUT)?;
+            let reply = transfer_raw(
+                session,
+                &transfer.tx,
+                transfer.expect_response,
+                READ_TIMEOUT,
+            )?;
             return Ok(reply.params);
         }
         return Err("readRegister 需要返回 transfer".into());
@@ -162,18 +217,29 @@ fn read_bytes(session: &mut Session, id: u8, address: u16, size: u8, family: &st
     Ok(reply.params[..size as usize].to_vec())
 }
 
-pub fn write_register(session: &mut Session, id: u8, address: u16, display: f64) -> Result<(), String> {
+pub fn write_register(
+    session: &mut Session,
+    id: u8,
+    address: u16,
+    display: f64,
+) -> Result<(), String> {
     let info = loaded(session)?;
     let register = protocol::register_by_address(&info, address).map_err(show)?;
     if register.access != "rw" {
         return Err(format!("{} 是只读参数", register.name));
     }
-    let data = protocol::encode_number(display, register.size, register.signed, &info.protocol.endian, register.scale)
-        .map_err(show)?;
-    write_bytes(session, id, address, &data)
+    let data = protocol::encode_number(
+        display,
+        register.size,
+        register.signed,
+        &info.protocol.endian,
+        register.scale,
+    )
+    .map_err(show)?;
+    write_bytes(session, id, address.into(), &data)
 }
 
-fn write_bytes(session: &mut Session, id: u8, address: u16, data: &[u8]) -> Result<(), String> {
+fn write_bytes(session: &mut Session, id: u8, address: u32, data: &[u8]) -> Result<(), String> {
     let info = loaded(session)?;
     if info.protocol.family == "custom" {
         let source = session.loaded.as_ref().unwrap().source.clone();
@@ -183,7 +249,8 @@ fn write_bytes(session: &mut Session, id: u8, address: u16, data: &[u8]) -> Resu
         return execute_recipe(session, id, &recipe, 0.0);
     }
     if info.protocol.family == "rc" {
-        let packet = protocol::build_ruicheng(id, address as u8, data);
+        let address = u8::try_from(address).map_err(|_| "地址超出旧协议范围")?;
+        let packet = protocol::build_ruicheng(id, address, data);
         let expect = id < 254;
         return match transfer(session, &packet, expect, READ_TIMEOUT) {
             Ok(reply) if reply.error != 0 => Err(format!("地址 {address} 写入失败")),
@@ -192,6 +259,10 @@ fn write_bytes(session: &mut Session, id: u8, address: u16, data: &[u8]) -> Resu
             Err(message) => Err(message),
         };
     }
+    let address = u16::try_from(address).map_err(|_| "地址超出旧协议范围")?;
+    if info.protocol.family != "v2" && address > 255 {
+        return Err("地址超出旧协议单字节范围".into());
+    }
     let params = protocol::write_params(&info.protocol, address, data);
     let packet = protocol::build_instruction(&info.protocol, id, 3, &params).map_err(show)?;
     let expect = id < 254;
@@ -199,10 +270,14 @@ fn write_bytes(session: &mut Session, id: u8, address: u16, data: &[u8]) -> Resu
 }
 
 pub fn read_all(session: &mut Session, id: u8) -> Result<Vec<RegisterValue>, String> {
-    let addresses: Vec<u16> = loaded(session)?.registers.iter().map(|item| item.address).collect();
+    let addresses: Vec<u32> = loaded(session)?
+        .registers
+        .iter()
+        .map(|item| item.address)
+        .collect();
     let mut values = Vec::new();
     for address in addresses {
-        match read_register(session, id, address) {
+        match read_register(session, id, address as u16) {
             Ok(value) => values.push(RegisterValue {
                 address,
                 value: Some(value),
@@ -219,13 +294,21 @@ pub fn read_all(session: &mut Session, id: u8) -> Result<Vec<RegisterValue>, Str
 }
 
 pub fn poll(session: &mut Session, id: u8) -> Result<Vec<Sample>, String> {
-    let specs: Vec<(u16, String, String, String)> = protocol::telemetry_registers(&loaded(session)?)
-        .into_iter()
-        .map(|item| (item.address, item.role.clone(), item.name.clone(), item.unit.clone()))
-        .collect();
+    let specs: Vec<(u32, String, String, String)> =
+        protocol::telemetry_registers(&loaded(session)?)
+            .into_iter()
+            .map(|item| {
+                (
+                    item.address,
+                    item.role.clone(),
+                    item.name.clone(),
+                    item.unit.clone(),
+                )
+            })
+            .collect();
     let mut samples = Vec::new();
     for (address, role, name, unit) in specs {
-        if let Ok(value) = read_register(session, id, address) {
+        if let Ok(value) = read_register(session, id, address as u16) {
             samples.push(Sample {
                 address,
                 role,
@@ -259,7 +342,13 @@ pub fn run_action(session: &mut Session, request: ActionRequest) -> Result<Actio
             .cloned()
             .ok_or_else(|| format!("没有动作 {id}"))?;
         for write in extra.writes {
-            apply_write(session, request.id, request.new_id, request.position, &write)?;
+            apply_write(
+                session,
+                request.id,
+                request.new_id,
+                request.position,
+                &write,
+            )?;
         }
         return Ok(ActionResult {
             message: format!("已执行{}", extra.label),
@@ -271,14 +360,21 @@ pub fn run_action(session: &mut Session, request: ActionRequest) -> Result<Actio
         "move" => {
             let (address, data) = {
                 let info = loaded(session)?;
-                protocol::encode_move(&info, request.position, request.speed, request.accel).map_err(show)?
+                protocol::encode_move(&info, request.position, request.speed, request.accel)
+                    .map_err(show)?
             };
             write_bytes(session, request.id, address, &data)?;
             Ok(plain("已发送位置"))
         }
         "torqueOn" | "torqueOff" | "setCenter" | "unlockEprom" | "lockEprom" | "factoryReset" => {
             let write = operation_write(session, &action)?;
-            apply_write(session, request.id, request.new_id, request.position, &write)?;
+            apply_write(
+                session,
+                request.id,
+                request.new_id,
+                request.position,
+                &write,
+            )?;
             Ok(plain("指令已发送"))
         }
         "setId" => set_id(session, &request),
@@ -309,16 +405,33 @@ fn set_id(session: &mut Session, request: &ActionRequest) -> Result<ActionResult
         .ok_or_else(|| "这个型号不能在控制页修改 ID".to_string())?;
     if op.unlock {
         let unlock = operation_write(session, "unlockEprom")?;
-        apply_write(session, request.id, request.new_id, request.position, &unlock)?;
+        apply_write(
+            session,
+            request.id,
+            request.new_id,
+            request.position,
+            &unlock,
+        )?;
     }
     let endian = loaded(session)?.protocol.endian.clone();
-    let data = protocol::encode_number(request.new_id as f64, op.size, false, &endian, 1.0).map_err(show)?;
+    let data = protocol::encode_number(request.new_id as f64, op.size, false, &endian, 1.0)
+        .map_err(show)?;
     write_bytes(session, request.id, op.address, &data)?;
     for follow in &op.follow {
-        apply_write(session, request.id, request.new_id, request.position, follow)?;
+        apply_write(
+            session,
+            request.id,
+            request.new_id,
+            request.position,
+            follow,
+        )?;
     }
     if op.relock == "new" || op.relock == "same" {
-        let lock_id = if op.relock == "new" { request.new_id } else { request.id };
+        let lock_id = if op.relock == "new" {
+            request.new_id
+        } else {
+            request.id
+        };
         let lock = operation_write(session, "lockEprom")?;
         apply_write(session, lock_id, request.new_id, request.position, &lock)?;
     }
@@ -333,7 +446,13 @@ fn set_baud(session: &mut Session, request: &ActionRequest) -> Result<ActionResu
         .ok_or_else(|| "这个型号不能在控制页修改波特率".to_string())?;
     if op.unlock {
         let unlock = operation_write(session, "unlockEprom")?;
-        apply_write(session, request.id, request.new_id, request.position, &unlock)?;
+        apply_write(
+            session,
+            request.id,
+            request.new_id,
+            request.position,
+            &unlock,
+        )?;
     }
     let encoded = encode_baud(session, &op, request.baud)?;
     write_bytes(session, request.id, op.address, &encoded)?;
@@ -344,7 +463,13 @@ fn set_baud(session: &mut Session, request: &ActionRequest) -> Result<ActionResu
         switched = Some(request.baud);
     }
     for follow in &op.follow {
-        apply_write(session, request.id, request.new_id, request.position, follow)?;
+        apply_write(
+            session,
+            request.id,
+            request.new_id,
+            request.position,
+            follow,
+        )?;
     }
     if op.unlock {
         let lock = operation_write(session, "lockEprom")?;
@@ -386,9 +511,15 @@ fn encode_baud(session: &Session, op: &BaudOp, baud: u32) -> Result<Vec<u8>, Str
     protocol::encode_number(raw, op.size, false, &info.protocol.endian, 1.0).map_err(show)
 }
 
-fn apply_write(session: &mut Session, current_id: u8, new_id: u8, position: f64, write: &ByteWrite) -> Result<(), String> {
+fn apply_write(
+    session: &mut Session,
+    current_id: u8,
+    new_id: u8,
+    position: f64,
+    write: &ByteWrite,
+) -> Result<(), String> {
     let target = match write.id.as_str() {
-        "broadcast" => loaded_ref(session)?.broadcast_id,
+        "broadcast" => loaded_ref(session)?.broadcast_id as u8,
         "new" => new_id,
         other => other.parse::<u8>().unwrap_or(current_id),
     };
@@ -405,7 +536,11 @@ fn apply_write(session: &mut Session, current_id: u8, new_id: u8, position: f64,
     Ok(())
 }
 
-fn call_custom(session: &mut Session, method: &str, request: &ActionRequest) -> Result<ActionResult, String> {
+fn call_custom(
+    session: &mut Session,
+    method: &str,
+    request: &ActionRequest,
+) -> Result<ActionResult, String> {
     let source = session
         .loaded
         .as_ref()
@@ -426,21 +561,37 @@ fn call_custom(session: &mut Session, method: &str, request: &ActionRequest) -> 
     Ok(plain("扩展指令已发送"))
 }
 
-fn execute_recipe(session: &mut Session, id: u8, recipe: &JsRecipe, position: f64) -> Result<(), String> {
+fn execute_recipe(
+    session: &mut Session,
+    id: u8,
+    recipe: &JsRecipe,
+    position: f64,
+) -> Result<(), String> {
     for write in &recipe.writes {
         apply_write(session, id, id, position, write)?;
     }
     if let Some(transfer) = &recipe.transfer {
-        transfer_raw(session, &transfer.tx, transfer.expect_response, READ_TIMEOUT)?;
+        transfer_raw(
+            session,
+            &transfer.tx,
+            transfer.expect_response,
+            READ_TIMEOUT,
+        )?;
     }
     Ok(())
 }
 
-fn transfer(session: &mut Session, packet: &[u8], expect_response: bool, timeout: Duration) -> Result<protocol::Reply, String> {
+fn transfer(
+    session: &mut Session,
+    packet: &[u8],
+    expect_response: bool,
+    timeout: Duration,
+) -> Result<protocol::Reply, String> {
     let info_protocol = loaded(session)?.protocol.clone();
     let port = session.port.as_mut().ok_or("请先连接串口")?;
     let _ = port.clear(ClearBuffer::All);
-    port.write_all(packet).map_err(|err| format!("发送失败：{err}"))?;
+    port.write_all(packet)
+        .map_err(|err| format!("发送失败：{err}"))?;
     port.flush().ok();
     if !expect_response {
         return Ok(protocol::Reply {
@@ -449,17 +600,25 @@ fn transfer(session: &mut Session, packet: &[u8], expect_response: bool, timeout
             params: Vec::new(),
         });
     }
-    let buffer = read_until(port, timeout, |buf| protocol::parse_reply(&info_protocol, buf).is_some())?;
+    let buffer = read_until(port, timeout, |buf| {
+        protocol::parse_reply(&info_protocol, buf).is_some()
+    })?;
     protocol::parse_reply(&info_protocol, &buffer)
         .map(|(reply, _)| reply)
         .ok_or_else(|| "回包无法解析".to_string())
 }
 
-fn transfer_raw(session: &mut Session, packet: &[u8], expect_response: bool, timeout: Duration) -> Result<protocol::Reply, String> {
+fn transfer_raw(
+    session: &mut Session,
+    packet: &[u8],
+    expect_response: bool,
+    timeout: Duration,
+) -> Result<protocol::Reply, String> {
     let protocol = loaded(session)?.protocol.clone();
     let port = session.port.as_mut().ok_or("请先连接串口")?;
     let _ = port.clear(ClearBuffer::All);
-    port.write_all(packet).map_err(|err| format!("发送失败：{err}"))?;
+    port.write_all(packet)
+        .map_err(|err| format!("发送失败：{err}"))?;
     if !expect_response {
         return Ok(protocol::Reply {
             id: 0,
@@ -467,13 +626,19 @@ fn transfer_raw(session: &mut Session, packet: &[u8], expect_response: bool, tim
             params: Vec::new(),
         });
     }
-    let buffer = read_until(port, timeout, |buf| protocol::parse_reply(&protocol, buf).is_some())?;
+    let buffer = read_until(port, timeout, |buf| {
+        protocol::parse_reply(&protocol, buf).is_some()
+    })?;
     protocol::parse_reply(&protocol, &buffer)
         .map(|(reply, _)| reply)
         .ok_or_else(|| "回包无法解析".to_string())
 }
 
-fn read_until(port: &mut Box<dyn SerialPort>, timeout: Duration, done: impl Fn(&[u8]) -> bool) -> Result<Vec<u8>, String> {
+fn read_until(
+    port: &mut Box<dyn SerialPort>,
+    timeout: Duration,
+    done: impl Fn(&[u8]) -> bool,
+) -> Result<Vec<u8>, String> {
     let start = Instant::now();
     let mut buffer = Vec::new();
     let mut temp = [0u8; 64];

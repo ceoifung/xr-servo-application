@@ -52,6 +52,8 @@ export interface ByteWrite {
 }
 
 export interface ExtensionInfo {
+  apiVersion?: number;
+  serial?: { dataBits: number; stopBits: number; parity: string };
   id: string;
   name: string;
   description: string;

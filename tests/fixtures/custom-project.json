@@ -1,0 +1,202 @@
+{
+  "schema": 1,
+  "id": "custom-wire-demo",
+  "name": "开放协议示例",
+  "description": "自定义串口协议",
+  "version": "1.0.0",
+  "cover": "",
+  "baudrates": [
+    115200,
+    1000000
+  ],
+  "defaultBaud": 115200,
+  "serial": {
+    "dataBits": 8,
+    "stopBits": 1,
+    "parity": "none"
+  },
+  "scan": {
+    "from": 1,
+    "to": 20
+  },
+  "broadcastId": 255,
+  "endian": "little",
+  "timeoutMs": 100,
+  "motion": {
+    "min": 0,
+    "max": 4095,
+    "center": 2048,
+    "speed": 1000,
+    "accel": 0
+  },
+  "tx": {
+    "header": "E1 09",
+    "footer": "FE",
+    "fields": [
+      {
+        "kind": "id",
+        "size": 1
+      },
+      {
+        "kind": "length",
+        "size": 2
+      },
+      {
+        "kind": "command",
+        "size": 1
+      },
+      {
+        "kind": "address",
+        "size": 2
+      },
+      {
+        "kind": "size",
+        "size": 1
+      },
+      {
+        "kind": "data",
+        "size": 0
+      },
+      {
+        "kind": "checksum",
+        "size": 1
+      }
+    ],
+    "lengthAdjust": 0
+  },
+  "rx": {
+    "header": "E2 0A",
+    "footer": "FE",
+    "fields": [
+      {
+        "kind": "id",
+        "size": 1
+      },
+      {
+        "kind": "length",
+        "size": 2
+      },
+      {
+        "kind": "command",
+        "size": 1
+      },
+      {
+        "kind": "address",
+        "size": 2
+      },
+      {
+        "kind": "size",
+        "size": 1
+      },
+      {
+        "kind": "data",
+        "size": 0
+      },
+      {
+        "kind": "checksum",
+        "size": 1
+      }
+    ],
+    "lengthAdjust": 0,
+    "matchCommand": true,
+    "matchAddress": true,
+    "fixedLength": 0
+  },
+  "escape": {
+    "enabled": false,
+    "byte": 125,
+    "xor": 32,
+    "reserved": [
+      125,
+      170,
+      85
+    ]
+  },
+  "checksum": {
+    "kind": "custom",
+    "width": 8,
+    "poly": 7,
+    "init": 0,
+    "refin": false,
+    "refout": false,
+    "xorout": 0,
+    "endian": "little",
+    "start": 2,
+    "end": "checksum",
+    "customSize": 2
+  },
+  "registers": [
+    {
+      "address": 0,
+      "name": "当前位置",
+      "area": "RAM",
+      "access": "rw",
+      "size": 2,
+      "signed": false,
+      "type": "uint",
+      "scale": 1,
+      "offset": 0,
+      "unit": "步",
+      "role": "position",
+      "chart": true,
+      "chartDefault": true
+    }
+  ],
+  "actions": [
+    {
+      "id": "ping",
+      "label": "查询",
+      "command": 1,
+      "expectResponse": true,
+      "steps": []
+    },
+    {
+      "id": "readRegister",
+      "label": "读取参数",
+      "command": 2,
+      "expectResponse": true,
+      "steps": []
+    },
+    {
+      "id": "writeRegister",
+      "label": "写入参数",
+      "command": 3,
+      "expectResponse": true,
+      "steps": []
+    },
+    {
+      "id": "move",
+      "label": "移动",
+      "command": 3,
+      "address": 0,
+      "valueFrom": "position",
+      "expectResponse": true,
+      "steps": []
+    }
+  ],
+  "resources": [],
+  "hooks": {
+    "calculateCheck": "let a=17,b=29;for(const v of bytes){a=(a+v)&255;b=(b^a)&255;}return [a,b];",
+    "encode": "",
+    "decode": "",
+    "plan": ""
+  },
+  "tests": [
+    {
+      "name": "读取自定义校验帧",
+      "request": {
+        "operation": "readRegister",
+        "args": {
+          "id": 1,
+          "address": 0
+        }
+      },
+      "chunks": [
+        "E2 0A 01 0E",
+        "00 02 00 00 02 34 12 6A 3B FE"
+      ],
+      "expectedTx": "E1 09 01 0C 00 02 00 00 02 22 0D FE",
+      "expectedValue": 4660
+    }
+  ]
+}

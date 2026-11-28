@@ -1,9 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "./api";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { api, resolvePackageResources } from "./api";
+import { Select } from "./Select";
+import { ExtensionWorkbench } from "./ExtensionWorkbench";
+import { newProject } from "./extension-project";
+import { readEditorDraft, type EditorDraft } from "./library";
+import { WindowChrome } from "./WindowChrome";
+import { BackButton } from "./BackButton";
 import { OFFICIAL_CATALOG, deletePackages, diffCatalog, downloadSubscription, exportLocalPackage, fetchAppRelease, importLocalPackage, listSubscription, loadLibrary, readPackage, saveLocal, saveOfficial, savePackage, saveUsers, withLocalCovers, type AppRelease, type DownloadProgress, type UpdateChange, type UserSubscription } from "./library";
 import type { CatalogEntry, ExtensionInfo, RegisterValue, Sample } from "./types";
 
 type Page = "shelf" | "subscribe";
+type HistoryPoint = { time: number; value: number };
+type TelemetryHistory = Record<number, HistoryPoint[]>;
+type WriteStatus = { tone: "pending" | "ok" | "bad"; text: string };
 
 function summarize(changes: UpdateChange[]) {
   const text = changes.map((item) => item.kind === "added" ? `新增 ${item.name}` : item.kind === "removed" ? `移除 ${item.name}` : `${item.name} ${item.detail}`).join("、");
@@ -51,12 +60,14 @@ function DownloadDialog({ task }: { task: { label: string; done: number; total: 
 }
 
 export function App() {
+  const [editor, setEditor] = useState<EditorDraft | null | undefined>(undefined);
   const [page, setPage] = useState<Page>("shelf");
   const [official, setOfficial] = useState<CatalogEntry[]>([]);
   const [users, setUsers] = useState<UserSubscription[]>([]);
   const [local, setLocal] = useState<CatalogEntry[]>([]);
   const [covers, setCovers] = useState<Record<string, string>>({});
   const [draftUrl, setDraftUrl] = useState("");
+  const [modelQuery, setModelQuery] = useState("");
   const [active, setActive] = useState<{ entry: CatalogEntry; info: ExtensionInfo } | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string; tone: "ok" | "bad" | "neutral" } | null>(null);
   const [task, setTask] = useState<{ label: string; done: number; total: number } | null>(null);
@@ -66,6 +77,7 @@ export function App() {
   const [appUpdate, setAppUpdate] = useState<AppRelease | null>(null);
   const toastSeq = useRef(0);
   const busy = useRef(false);
+  const packageInput = useRef<HTMLInputElement>(null);
 
   function showToast(text: string, tone?: "ok" | "bad" | "neutral") {
     setToast({ id: ++toastSeq.current, text, tone: tone ?? (text.startsWith("已") ? "ok" : "bad") });
@@ -270,9 +282,9 @@ export function App() {
     try {
       const cached = await readPackage(entry.url);
       const source = cached?.source || await api.fetchText(entry.url);
-      if (!cached) await savePackage(entry.url, { source, cover: "" });
+      if (!cached) await savePackage(entry.url, { source, cover: "", assets:{} });
       const info = await api.installExtension(source, entry.url);
-      setActive({ entry, info });
+      setActive({ entry, info:resolvePackageResources(info,cached?.assets) });
     } catch (error) {
       showToast(explain(error));
     }
@@ -352,14 +364,15 @@ export function App() {
     [...remote, ...local.filter((entry) => !remote.some((model) => model.url === entry.url))],
     covers,
   );
+  const shownModels = shelf.filter((entry) => `${entry.name} ${entry.description} ${entry.capabilities.join(" ")}`.toLowerCase().includes(modelQuery.trim().toLowerCase()));
 
   return (
     <div className="shell">
+      <WindowChrome onError={showToast} />
       {toast && <div className={`toast ${toast.tone}`} role="status" key={toast.id}>{toast.text}</div>}
       {task && <DownloadDialog task={task} />}
-      {!active && (
+      {!active && editor === undefined && (
         <header className="topbar">
-          <div className="brand"><div className="brand-mark">R</div><strong>小R总线舵机调试终端</strong><span className={appUpdate ? "version warn" : "version"}>{appUpdate ? `${__APP_VERSION__} → ${appUpdate.version}` : __APP_VERSION__}</span></div>
           <nav className="tabs" role="radiogroup" aria-label="页面">
             <button type="button" role="radio" aria-checked={page === "shelf"} className={page === "shelf" ? "tab on" : "tab"} onClick={() => setPage("shelf")}>舵机</button>
             <button type="button" role="radio" aria-checked={page === "subscribe"} className={page === "subscribe" ? "tab on" : "tab"} onClick={() => setPage("subscribe")}>
@@ -377,10 +390,13 @@ export function App() {
         </header>
       )}
       <section className="main">
-        {active ? (
+        {editor !== undefined ? (
+          <ExtensionWorkbench initial={editor} onBack={() => {setEditor(undefined);setPage("subscribe");}} onInstalled={async()=>{const library=await loadLibrary();applyLibrary(library.official,library.users,library.covers,library.local);}} onMessage={showToast} />
+        ) : active ? (
           <Workbench info={active.info} onBack={() => setActive(null)} onMessage={showToast} />
         ) : page === "subscribe" ? (
-          <div className="stage">
+          <div className="stage subscription-stage">
+            <div className="library-head subscription-heading"><div><h1>订阅与扩展</h1><p>管理型号来源与本地扩展包</p></div><div className="row"><button type="button" className="secondary" onClick={()=>setEditor({project:newProject(),assets:{},updatedAt:""})}>新建扩展</button><button type="button" className="primary" onClick={()=>void readEditorDraft().then(setEditor).catch(e=>showToast(explain(e)))}>编写扩展</button></div></div>
             <TaskLine task={task} />
             <section className="panel">
               <h2>官方订阅</h2>
@@ -416,9 +432,10 @@ export function App() {
             <section className="panel">
               <h2>本地调试</h2>
               <div className="row">
-                <label className="secondary file-btn">
-                  选择扩展包
+                <button type="button" className="secondary" disabled={working} onClick={() => packageInput.current?.click()}>导入扩展包</button>
                   <input
+                    ref={packageInput}
+                    hidden
                     type="file"
                     accept=".xrpkg,.zip,.js,application/zip,text/javascript"
                     disabled={working}
@@ -428,7 +445,6 @@ export function App() {
                       if (file) void importPackage(file);
                     }}
                   />
-                </label>
               </div>
               <ul className="subs">
                 {local.length === 0 && <li className="empty-inline">还没有本地扩展包。</li>}
@@ -436,6 +452,7 @@ export function App() {
                   <li key={item.url}>
                     <span>{item.name}</span>
                     <span className="sub-actions">
+                      <button type="button" className="text" onClick={() => void readPackage(item.url).then(saved=>{if(!saved?.project){showToast("这个手写扩展没有项目配置，仍可直接导入使用。", "neutral");return;}setEditor({project:saved.project,assets:saved.assets||{},updatedAt:""});}).catch(e=>showToast(explain(e)))}>编辑</button>
                       <button type="button" className="text" onClick={() => void exportPackage(item)}>导出</button>
                       <button type="button" className="text" onClick={() => void removeLocal(item.url)}>移除</button>
                     </span>
@@ -446,15 +463,17 @@ export function App() {
           </div>
         ) : (
           <div className="stage">
-            <p className="page-meta">{shelf.length} 个型号</p>
+            <div className="library-head"><div><h1>舵机型号</h1><p>选择型号进入调试工作台<span className="library-count">{shelf.length} 个型号</span></p></div><input type="search" aria-label="搜索舵机型号" placeholder="搜索型号或功能" value={modelQuery} onChange={(event) => setModelQuery(event.target.value)} /></div>
             <TaskLine task={task} />
             {shelf.length === 0 ? (
               <div className="empty">
                 <strong>还没有型号</strong>
               </div>
+            ) : shownModels.length === 0 ? (
+              <div className="empty"><div><strong>没有匹配的型号</strong><p>试试其他型号名称或功能关键词。</p><button type="button" className="secondary" onClick={() => setModelQuery("")}>清除搜索</button></div></div>
             ) : (
               <div className="grid">
-                {shelf.map((entry) => (
+                {shownModels.map((entry) => (
                   <button className="card" key={entry.url} onClick={() => void openEntry(entry)}>
                     <span className="cover">{entry.cover ? <img src={entry.cover} alt="" /> : <span className="cover-fallback" />}</span>
                     <span className="body">
@@ -478,55 +497,112 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
   const [port, setPort] = useState("");
   const [baud, setBaud] = useState(info.defaultBaud);
   const [connected, setConnected] = useState(false);
+  const [connectionBusy, setConnectionBusy] = useState(false);
+  const [connectionError, setConnectionError] = useState("");
   const [servos, setServos] = useState<number[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
   const [broadcast, setBroadcast] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [scanAttempted, setScanAttempted] = useState(false);
   const [tab, setTab] = useState<"control" | "params" | "docs">("control");
   const [position, setPosition] = useState(info.motion.center);
+  const [positionText, setPositionText] = useState(String(info.motion.center));
   const [speed, setSpeed] = useState(info.motion.speed ?? 0);
   const [accel, setAccel] = useState(info.motion.accel ?? 0);
   const [newId, setNewId] = useState(1);
   const [nextBaud, setNextBaud] = useState(info.defaultBaud);
   const [rows, setRows] = useState<RegisterValue[]>([]);
   const [drafts, setDrafts] = useState<Record<number, string>>({});
-  const [history, setHistory] = useState<Record<number, number[]>>({});
-  const [visible, setVisible] = useState<Record<number, boolean>>(() => {
-    const initial: Record<number, boolean> = {};
-    info.registers.filter((item) => item.chart).forEach((item) => { initial[item.address] = item.chartDefault; });
-    return initial;
-  });
+  const [paramQuery, setParamQuery] = useState("");
+  const [onlyWritable, setOnlyWritable] = useState(false);
+  const [writeStatus, setWriteStatus] = useState<Record<number, WriteStatus>>({});
+  const [paramReadError, setParamReadError] = useState("");
+  const [history, setHistory] = useState<TelemetryHistory>({});
+  const [pausedHistory, setPausedHistory] = useState<TelemetryHistory | null>(null);
+  const [visibleCharts, setVisibleCharts] = useState<Record<number, boolean>>(() => Object.fromEntries(
+    info.registers.filter((item) => item.chart).map((item) => [item.address, item.chartDefault !== false]),
+  ));
   const scanFlag = useRef(0);
+  const connectionRequest = useRef(false);
+  const feedbackVersion = useRef(0);
+  const pendingWrites = useRef(new Set<number>());
   const targetId = broadcast ? info.broadcastId : selected;
+  const canAct = connected && !connectionBusy && targetId !== null;
+  const canWrite = canAct && !broadcast && selected !== null;
+  const positionValid = positionText.trim() !== "" && Number.isInteger(Number(positionText))
+    && Number(positionText) >= info.motion.min && Number(positionText) <= info.motion.max;
+  const positionHint = `${info.motion.min} 到 ${info.motion.max} 之间的整数`;
+  const connectionLabel = connectionBusy ? (connected ? "正在断开" : "正在连接")
+    : connected ? "已连接" : connectionError ? "连接失败" : "未连接";
+  const targetLabel = broadcast ? "全部舵机（广播）" : selected === null ? "未选择" : `ID ${selected}`;
+  const targetHint = connectionBusy ? "请等待连接操作完成。"
+    : !connected ? connectionError || (ports.length === 0 ? "未发现串口，接入设备后点击刷新。" : "连接串口后选择设备。")
+    : broadcast ? "指令会发送给总线上的全部舵机，不读取单个设备反馈。"
+    : selected !== null ? "指令仅发送给当前设备。"
+    : scanning ? "正在扫描，点击找到的 ID 选择设备。" : "点击扫描查找设备，或选择所有舵机。";
+
+  function clearFeedback() {
+    feedbackVersion.current += 1;
+    pendingWrites.current.clear();
+    setHistory({});
+    setPausedHistory(null);
+    setRows([]);
+    setDrafts({});
+    setWriteStatus({});
+    setParamReadError("");
+  }
+
+  function selectDevice(id: number | null) {
+    if ((id === null && broadcast) || (id !== null && !broadcast && selected === id)) return;
+    setBroadcast(id === null);
+    setSelected(id);
+    clearFeedback();
+  }
+
+  function setTargetPosition(value: number) {
+    setPosition(value);
+    setPositionText(String(value));
+  }
 
   useEffect(() => {
     void api.listPorts().then((items) => {
       setPorts(items);
       setPort(items[0] || "");
     }).catch((error) => onMessage(explain(error)));
-    return () => { scanFlag.current += 1; void api.disconnect(); };
+    return () => { scanFlag.current += 1; feedbackVersion.current += 1; void api.disconnect(); };
   }, [info.id]);
 
   useEffect(() => {
-    if (!connected || tab !== "control" || selected === null) return;
+    if (!connected || broadcast || tab !== "control" || selected === null) return;
     let stop = false;
+    let polling = false;
     const timer = window.setInterval(() => {
+      if (polling) return;
+      polling = true;
       void api.poll(selected).then((samples) => {
         if (stop) return;
         setHistory((prev) => appendHistory(prev, samples));
-      }).catch(() => undefined);
+      }).catch(() => undefined).finally(() => { polling = false; });
     }, 200);
     return () => { stop = true; window.clearInterval(timer); };
-  }, [connected, tab, selected, info.id]);
+  }, [connected, broadcast, tab, selected, info.id]);
 
   useEffect(() => {
-    if (!connected || tab !== "params" || selected === null) return;
+    if (!connected || broadcast || tab !== "params" || selected === null) return;
     let stop = false;
+    let reading = false;
     if (info.operations.unlockEprom) {
       void act("unlockEprom");
     }
     const pull = () => {
-      void api.readAll(selected).then((values) => { if (!stop) setRows(values); }).catch((error) => onMessage(explain(error)));
+      if (reading) return;
+      reading = true;
+      void api.readAll(selected).then((values) => {
+        if (stop) return;
+        setRows(values);
+        setParamReadError("");
+      }).catch((error) => { if (!stop) setParamReadError(`参数读取失败：${explain(error)}`); })
+        .finally(() => { reading = false; });
     };
     pull();
     const timer = window.setInterval(pull, 1000);
@@ -535,11 +611,19 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
       window.clearInterval(timer);
       if (info.operations.lockEprom) void act("lockEprom");
     };
-  }, [connected, tab, selected]);
+  }, [connected, broadcast, tab, selected]);
 
   async function act(action: string, extra?: { baud?: number; newId?: number; position?: number }) {
+    if (!connected || connectionRequest.current) {
+      onMessage("连接串口后再执行指令。");
+      return;
+    }
     if (targetId === null) {
       onMessage("先在列表里选择一个舵机，或改成广播");
+      return;
+    }
+    if (action === "move" && !positionValid) {
+      onMessage(`位置需要是 ${positionHint}。`);
       return;
     }
     try {
@@ -552,7 +636,7 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
         baud: extra?.baud ?? nextBaud,
         newId: extra?.newId ?? newId,
       });
-      onMessage(result.message);
+      if (action !== "unlockEprom" && action !== "lockEprom") onMessage(result.message);
       if (result.switchedBaud) setBaud(result.switchedBaud);
     } catch (error) {
       onMessage(explain(error));
@@ -560,15 +644,21 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
   }
 
   async function scan() {
-    if (!connected) return;
+    if (!connected || connectionRequest.current || scanning) return;
     const token = ++scanFlag.current;
     setScanning(true);
+    setScanAttempted(true);
     setServos([]);
+    setSelected(null);
+    setBroadcast(false);
+    clearFeedback();
     const found: number[] = [];
     for (let id = info.scan.from; id <= info.scan.to; id += 1) {
       if (scanFlag.current !== token) return;
       try {
-        if (await api.ping(id)) {
+        const responds = await api.ping(id);
+        if (scanFlag.current !== token) return;
+        if (responds) {
           found.push(id);
           setServos([...found]);
         }
@@ -581,14 +671,21 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
   }
 
   const charts = info.registers.filter((item) => item.chart);
+  const chartHistory = pausedHistory || history;
+  const shownCharts = charts.filter((item) => visibleCharts[item.address] !== false);
+  const hasChartData = shownCharts.some((item) => chartHistory[item.address]?.length);
   const reads = info.registers.filter((item) => item.chart || item.gauge);
   const latest = lastValues(history);
   const moveFields = info.operations.move?.fields.map((field) => field.field) || [];
 
   const paramRows = useMemo(() => {
     const byAddress = new Map(rows.map((row) => [row.address, row]));
-    return info.registers.map((register) => ({ register, value: byAddress.get(register.address) }));
-  }, [info.registers, rows]);
+    const query = paramQuery.trim().toLowerCase();
+    return info.registers.filter((register) => (!onlyWritable || register.access === "rw")
+      && (!query || register.name.toLowerCase().includes(query) || String(register.address).includes(query)
+        || `0x${register.address.toString(16)}`.includes(query)))
+      .map((register) => ({ register, value: byAddress.get(register.address) }));
+  }, [info.registers, rows, paramQuery, onlyWritable]);
 
   const buttons = commandButtons(info);
   const moveLabel = buttons.find((item) => item.id === "move")?.label || "转到";
@@ -597,30 +694,41 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
   const inputButtons = buttons.filter((item) => item.input);
   const hasConfig = configButtons.length > 0 || inputButtons.length > 0;
 
-  function writeRow(address: number) {
-    if (selected === null) {
-      onMessage("先在列表里选择一个舵机");
+  async function writeRow(address: number) {
+    if (!canWrite || connectionRequest.current) {
+      onMessage("连接串口后选择一个舵机，再写入参数。");
       return;
     }
     const text = drafts[address] ?? "";
     const number = Number(text);
-    if (text.trim() === "" || Number.isNaN(number)) {
-      onMessage("请输入数值");
+    if (pendingWrites.current.has(address)) return;
+    if (text.trim() === "" || !Number.isFinite(number)) {
+      setWriteStatus((prev) => ({ ...prev, [address]: { tone: "bad", text: "请输入有效数值。" } }));
       return;
     }
-    void api.writeRegister(selected, address, number).then(() => {
-      onMessage("参数已写入");
+    const version = feedbackVersion.current;
+    pendingWrites.current.add(address);
+    setWriteStatus((prev) => ({ ...prev, [address]: { tone: "pending", text: "正在写入…" } }));
+    try {
+      await api.writeRegister(selected, address, number);
+      if (version !== feedbackVersion.current) return;
+      setWriteStatus((prev) => ({ ...prev, [address]: { tone: "ok", text: "已写入" } }));
       setDrafts((prev) => {
+        if (prev[address] !== text) return prev;
         const next = { ...prev };
         delete next[address];
         return next;
       });
-    }).catch((error) => onMessage(explain(error)));
+    } catch (error) {
+      if (version === feedbackVersion.current) setWriteStatus((prev) => ({ ...prev, [address]: { tone: "bad", text: explain(error) } }));
+    } finally {
+      if (version === feedbackVersion.current) pendingWrites.current.delete(address);
+    }
   }
 
   function submitId() {
-    if (!Number.isInteger(newId) || newId < 0 || newId > 253) {
-      onMessage("ID 需要在 0 到 253 之间");
+    if (!Number.isInteger(newId) || newId < 0 || newId > (info.apiVersion === 2 ? 4294967295 : 253)) {
+      onMessage(`ID 需要在 0 到 ${info.apiVersion === 2 ? 4294967295 : 253} 之间`);
       return;
     }
     void act("setId");
@@ -630,83 +738,97 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
     <div className="bench">
       <header className="toolbar">
         <div className="leading">
-          <button type="button" className="back" onClick={onBack}>
-            <svg viewBox="0 0 20 20" aria-hidden="true">
-              <path d="M12.5 4.5 7 10l5.5 5.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            返回
-          </button>
+          <BackButton disabled={connectionBusy} onClick={onBack} />
         </div>
         <h1>{info.name}</h1>
         <div className="trailing">
-          <select aria-label="端口" value={port} onChange={(event) => setPort(event.target.value)} disabled={connected}>
-            {ports.length === 0 && <option value="">未发现串口</option>}
-            {ports.map((item) => <option key={item}>{item}</option>)}
-          </select>
-          <select aria-label="端口波特率" value={baud} onChange={(event) => setBaud(Number(event.target.value))} disabled={connected}>
-            {info.baudrates.map((item) => <option key={item} value={item}>{item}</option>)}
-          </select>
-          <button type="button" className="text" onClick={() => void api.listPorts().then((items) => { setPorts(items); setPort((current) => items.includes(current) ? current : items[0] || ""); }).catch((error) => onMessage(explain(error)))}>刷新</button>
-          <button type="button" className="text" disabled={!connected || scanning} onClick={() => void scan()}>{scanning ? "正在扫描" : "扫描"}</button>
+          <Select label="端口" value={port} options={ports.length ? ports.map((item) => ({ value: item, label: item })) : [{ value: "", label: "未发现串口" }]}
+            onChange={(value) => { setPort(value); setConnectionError(""); }} disabled={connected || connectionBusy || ports.length === 0} />
+          <Select label="端口波特率" value={baud} options={info.baudrates.map((item) => ({ value: item, label: String(item) }))}
+            onChange={(value) => { setBaud(Number(value)); setConnectionError(""); }} disabled={connected || connectionBusy} />
+          <button type="button" className="text" disabled={connected || connectionBusy} onClick={() => void api.listPorts().then((items) => { setPorts(items); setPort((current) => items.includes(current) ? current : items[0] || ""); setConnectionError(""); }).catch((error) => onMessage(explain(error)))}>刷新</button>
+          <button type="button" className="text" disabled={!connected || scanning || connectionBusy} onClick={() => void scan()}>{scanning ? "正在扫描" : "扫描"}</button>
           {scanning && <button type="button" className="text" onClick={() => { scanFlag.current += 1; setScanning(false); }}>停止</button>}
-          <button type="button" className={connected ? "text danger" : "primary"} onClick={() => void toggleConnect()}>{connected ? "断开" : "连接"}</button>
-          <b className={connected ? "live-dot" : "live-dot off"} aria-label={connected ? "已连接" : "未连接"} />
+          <button type="button" className={connected ? "text danger" : "primary"} disabled={connectionBusy || (!connected && !port)} onClick={() => void toggleConnect()}>{connectionBusy ? (connected ? "断开中…" : "连接中…") : connected ? "断开" : "连接"}</button>
+          <span className="connection-status" role="status"><i className={connected ? "live-dot" : "live-dot off"} aria-hidden="true" />{connectionLabel}</span>
         </div>
       </header>
       <div className="bench-body">
-        <div className="seg" role="tablist">
-          <button type="button" role="tab" aria-selected={tab === "control"} className={tab === "control" ? "on" : ""} onClick={() => setTab("control")}>控制</button>
-          <button type="button" role="tab" aria-selected={tab === "params"} className={tab === "params" ? "on" : ""} onClick={() => setTab("params")}>参数</button>
-          <button type="button" role="tab" aria-selected={tab === "docs"} className={tab === "docs" ? "on" : ""} onClick={() => setTab("docs")}>资料</button>
+        <div className="tabs seg" role="tablist">
+          <button type="button" role="tab" aria-selected={tab === "control"} className={tab === "control" ? "tab on" : "tab"} onClick={() => setTab("control")}>控制</button>
+          <button type="button" role="tab" aria-selected={tab === "params"} className={tab === "params" ? "tab on" : "tab"} onClick={() => setTab("params")}>参数</button>
+          <button type="button" role="tab" aria-selected={tab === "docs"} className={tab === "docs" ? "tab on" : "tab"} onClick={() => setTab("docs")}>资料</button>
         </div>
         <aside className="id-col">
           <p className="side-label">设备</p>
           <ul className="source">
-            <li><button type="button" className={broadcast ? "on" : ""} onClick={() => setBroadcast(true)}>所有舵机</button></li>
+            <li><button type="button" className={broadcast ? "on" : ""} disabled={!connected || connectionBusy} aria-pressed={broadcast} onClick={() => selectDevice(null)}>所有舵机（广播）</button></li>
             {servos.map((id) => (
               <li key={id}>
-                <button type="button" className={!broadcast && selected === id ? "on" : ""} onClick={() => { setBroadcast(false); setSelected(id); }}>ID {id}</button>
+                <button type="button" className={!broadcast && selected === id ? "on" : ""} disabled={!connected || connectionBusy} aria-pressed={!broadcast && selected === id} onClick={() => selectDevice(id)}>ID {id}</button>
               </li>
             ))}
           </ul>
-          {servos.length === 0 && <div className="empty-inline">连接后点扫描，找到的 ID 会列在这里。</div>}
+          {servos.length === 0 && <div className="empty-inline">{!connected ? "连接后点扫描，找到的 ID 会列在这里。" : scanning ? "正在查找舵机…" : scanAttempted ? "未找到舵机。检查供电和波特率后重新扫描。" : "点击扫描查找舵机，也可以直接选择广播。"}</div>}
         </aside>
         <div className="work-main">
+          {tab !== "docs" && <div className={broadcast ? "bench-context broadcast" : "bench-context"} role="status">
+            <strong>控制对象：{targetLabel}</strong>
+            <span>{targetHint}</span>
+          </div>}
           {tab === "control" && (
             <div className="pane-run">
               <div className="pane-upper">
               {charts.length > 0 && (
                 <section className="chart-block">
                   <div className="chart-head">
-                    <span>实时</span>
-                    <div className="legend">
-                      {charts.map((item, index) => (
-                        <button
-                          type="button"
-                          key={item.address}
-                          className={visible[item.address] !== false ? "chip on" : "chip"}
-                          style={{ ["--c" as string]: COLORS[index % COLORS.length] }}
-                          onClick={() => setVisible({ ...visible, [item.address]: visible[item.address] === false })}
-                        >
-                          <i /><span>{item.name}</span>
-                        </button>
-                      ))}
+                    <div className="chart-title"><h2>实时曲线</h2><span>共用数值刻度，单位见图例</span></div>
+                    <div className="chart-tools">
+                      <button type="button" className="text" aria-pressed={pausedHistory !== null}
+                        title="暂停曲线时，数字反馈仍实时更新"
+                        disabled={pausedHistory === null && (!canWrite || !hasChartData)}
+                        onClick={() => setPausedHistory((current) => current === null ? history : null)}>{pausedHistory === null ? "暂停曲线" : "继续曲线"}</button>
                     </div>
                   </div>
-                  <Chart history={history} registers={charts} visible={visible} />
+                  <div className="chart-legend" role="group" aria-label="选择叠加曲线">
+                    {charts.map((item, index) => {
+                      const series = chartHistory[item.address] || [];
+                      const on = visibleCharts[item.address] !== false;
+                      return (
+                        <button type="button" key={item.address} aria-label={registerLabel(item)} aria-pressed={on} aria-describedby={`chart-value-${item.address}`}
+                          className={on ? "chart-channel on" : "chart-channel"} style={chartColor(index)}
+                          onClick={() => setVisibleCharts((current) => ({ ...current, [item.address]: !on }))}>
+                          <i aria-hidden="true" /><span>{metricLabel(item)}</span>
+                          <span id={`chart-value-${item.address}`} className="channel-value">{series.length ? formatNumber(series[series.length - 1].value) : "—"}{item.unit ? ` ${item.unit}` : ""}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {connected && selected !== null && !broadcast
+                    ? <Chart history={chartHistory} registers={charts} visible={visibleCharts} />
+                    : <div className="plot plot-empty">{broadcast ? "广播模式不读取单个设备反馈。" : connected ? "选择一个舵机后显示实时曲线。" : "连接串口并选择舵机后显示实时曲线。"}</div>}
                 </section>
               )}
               <section className={reads.length > 0 ? "lower" : "lower solo"}>
                 <div className="form">
                   {info.operations.move && (
                     <div className="field">
-                      <label htmlFor="move-position">位置</label>
+                      <label htmlFor="move-position-value">位置</label>
                       <div className="ctl slide">
-                        <input id="move-position" className="slider" type="range" min={info.motion.min} max={info.motion.max} value={position}
-                          onChange={(event) => setPosition(Number(event.target.value))} />
-                        <output>{position}</output>
-                        <button type="button" className="secondary" onClick={() => setPosition(info.motion.center)}>居中</button>
+                        <input aria-label="目标位置滑块" className="slider" type="range" min={info.motion.min} max={info.motion.max} step={1} value={position}
+                          style={{ "--range-progress": `${(position - info.motion.min) / (info.motion.max - info.motion.min || 1) * 100}%` } as CSSProperties}
+                          onChange={(event) => setTargetPosition(Number(event.target.value))} />
+                        <input id="move-position-value" className="position-input" aria-label="目标位置数值" type="number" min={info.motion.min} max={info.motion.max} step={1}
+                          aria-invalid={!positionValid} aria-describedby="position-hint" value={positionText}
+                          onChange={(event) => {
+                            const text = event.target.value;
+                            setPositionText(text);
+                            const value = Number(text);
+                            if (text.trim() !== "" && Number.isInteger(value) && value >= info.motion.min && value <= info.motion.max) setPosition(value);
+                          }} />
+                        <button type="button" className="secondary" onClick={() => setTargetPosition(info.motion.center)}>填入中位</button>
                       </div>
+                      <p id="position-hint" className={positionValid ? "field-help" : "field-help bad"}>{positionValid ? `范围：${positionHint}` : `请输入 ${positionHint}`}</p>
                     </div>
                   )}
                   {moveFields.includes("speed") && (
@@ -724,24 +846,26 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                   {(info.operations.move || motionButtons.length > 0) && (
                     <div className="field plain">
                       <div className="ctl actions">
-                        {info.operations.move && <button type="button" className="primary" onClick={() => void act("move")}>{moveLabel}</button>}
+                        {info.operations.move && <button type="button" className="primary" disabled={!canAct || !positionValid} onClick={() => void act("move")}>{moveLabel}</button>}
                         {motionButtons.map((item) => (
-                          <button type="button" key={item.id} className="secondary" onClick={() => void act(item.id)}>{item.label}</button>
+                          <button type="button" key={item.id} className="secondary" disabled={!canAct} onClick={() => void act(item.id)}>{item.label}</button>
                         ))}
                       </div>
                     </div>
                   )}
-                  {broadcast && <p className="bench-note">接下来的写入会发给总线上的全部舵机。</p>}
                 </div>
                 {reads.length > 0 && (
-                  <ul className="inspector">
-                    {reads.map((item) => (
-                      <li key={item.address}>
-                        <span>{item.name}</span>
-                        <b>{latest[item.address] === undefined ? "--" : formatNumber(latest[item.address])}{item.unit ? <small> {item.unit}</small> : null}</b>
-                      </li>
-                    ))}
-                  </ul>
+                  <section className="inspector" aria-labelledby="feedback-title">
+                    <div className="inspector-head"><h2 id="feedback-title">实时反馈</h2><span>{canWrite ? "实时更新" : "等待设备"}</span></div>
+                    <dl className="metrics">
+                      {reads.map((item) => (
+                        <div className="metric" key={item.address} data-role={item.role}>
+                          <dt>{metricLabel(item)}</dt>
+                          <dd><span className="metric-value">{latest[item.address] === undefined ? "—" : formatNumber(latest[item.address])}</span>{item.unit && <span className="metric-unit">{item.unit}</span>}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </section>
                 )}
               </section>
               </div>
@@ -755,18 +879,16 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                         {item.input === "id" ? (
                           <input className="id-input" inputMode="numeric" aria-label="新 ID" value={Number.isNaN(newId) ? "" : newId} onChange={(event) => setNewId(event.target.value === "" ? Number.NaN : Number(event.target.value))} />
                         ) : (
-                          <select className="baud-input" aria-label="波特率" value={nextBaud} onChange={(event) => setNextBaud(Number(event.target.value))}>
-                            {info.baudrates.map((baudRate) => <option key={baudRate} value={baudRate}>{baudRate}</option>)}
-                          </select>
+                          <Select className="baud-input" label="波特率" value={nextBaud} options={info.baudrates.map((item) => ({ value: item, label: String(item) }))} onChange={(value) => setNextBaud(Number(value))} />
                         )}
-                        <button type="button" className="secondary" onClick={() => item.input === "id" ? submitId() : void act(item.id)}>{item.label}</button>
+                        <button type="button" className="secondary" disabled={!canAct} onClick={() => item.input === "id" ? submitId() : void act(item.id)}>{item.label}</button>
                       </label>
                     ))}
                   </div>
                   {configButtons.length > 0 && (
                     <div className="config-actions">
                       {configButtons.map((item) => (
-                        <button type="button" key={item.id} className="secondary" onClick={() => void act(item.id)}>{item.label}</button>
+                        <button type="button" key={item.id} className="secondary" disabled={!canAct} onClick={() => void act(item.id)}>{item.label}</button>
                       ))}
                     </div>
                   )}
@@ -776,47 +898,93 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
             </div>
           )}
           {tab === "params" && (
-            <div className="pane-scroll">
+            <div className="pane-scroll params-pane">
+              <div className="param-tools">
+                <input type="search" aria-label="搜索参数名称或地址" placeholder="搜索参数名称或地址" value={paramQuery} onChange={(event) => setParamQuery(event.target.value)} />
+                <label className="param-filter"><input type="checkbox" checked={onlyWritable} onChange={(event) => setOnlyWritable(event.target.checked)} />只看可写</label>
+                {(paramQuery || onlyWritable) && <button type="button" className="text" onClick={() => { setParamQuery(""); setOnlyWritable(false); }}>清除筛选</button>}
+                <span className="param-count" role="status">{paramRows.length} / {info.registers.length} 项</span>
+              </div>
+              {paramReadError && <p className="param-read-error" role="status">{paramReadError} 恢复连接后会自动重试。</p>}
+              <div className="param-scroll">
               <table className="param-table">
                 <thead>
-                  <tr><th>地址</th><th>名称</th><th>区域</th><th>权限</th><th>长度</th><th>数值</th><th>写入</th></tr>
+                  <tr><th scope="col">地址</th><th scope="col">名称</th><th scope="col">区域</th><th scope="col">权限</th><th scope="col">长度</th><th scope="col">当前值</th><th scope="col">目标值 / 操作</th></tr>
                 </thead>
                 <tbody>
                   {paramRows.map(({ register, value }) => {
                     const shown = value?.value === null || value?.value === undefined ? "" : formatNumber(value.value);
                     const writable = register.access === "rw";
+                    const text = drafts[register.address] ?? "";
+                    const edited = text !== "";
+                    const invalid = edited && (text.trim() === "" || !Number.isFinite(Number(text)));
+                    const status = writeStatus[register.address];
+                    const writing = status?.tone === "pending";
+                    const feedback = status?.text || (invalid ? "请输入有效数值。" : edited ? "待写入" : "");
                     return (
-                      <tr key={register.address}>
+                      <tr key={register.address} className={edited ? "param-row edited" : "param-row"}>
                         <td>{register.address}</td>
                         <td>{register.name}</td>
                         <td>{register.area}</td>
                         <td>{writable ? "读写" : "只读"}</td>
                         <td>{register.size}</td>
-                        <td className="value">{shown === "" ? "--" : shown}</td>
+                        <td className={value?.error ? "value read-error" : "value"} title={value?.error ? explain(value.error) : undefined}>{value?.error ? "读取失败" : shown === "" ? "--" : <>{shown}{register.unit && <small> {register.unit}</small>}</>}</td>
                         <td className="write">
                           {writable ? (
-                            <div className="write-pair">
-                              <input aria-label={`写入${register.name}`} value={drafts[register.address] ?? ""} onChange={(event) => setDrafts({ ...drafts, [register.address]: event.target.value })} />
-                              <button type="button" className="secondary" onClick={() => writeRow(register.address)}>写入</button>
+                            <div className="write-cell">
+                              <div className="write-pair">
+                                <input aria-label={`写入${register.name}`} inputMode="decimal" placeholder={shown || "目标值"} disabled={writing}
+                                  aria-invalid={invalid} aria-describedby={feedback ? `write-status-${register.address}` : undefined}
+                                  value={text} onChange={(event) => {
+                                    setDrafts((prev) => ({ ...prev, [register.address]: event.target.value }));
+                                    setWriteStatus((prev) => { const next = { ...prev }; delete next[register.address]; return next; });
+                                  }} />
+                                <button type="button" className="secondary" disabled={!canWrite || writing || text.trim() === "" || invalid} onClick={() => void writeRow(register.address)}>{writing ? "写入中…" : "写入"}</button>
+                              </div>
+                              {feedback && <span id={`write-status-${register.address}`} className={`write-status ${status?.tone || (invalid ? "bad" : "draft")}`} role="status">{feedback}</span>}
                             </div>
-                          ) : "只读"}
+                          ) : <span aria-label="只读参数">—</span>}
                         </td>
                       </tr>
                     );
                   })}
+                  {paramRows.length === 0 && <tr><td colSpan={7} className="param-empty">没有匹配的参数。修改搜索内容或清除筛选。</td></tr>}
                 </tbody>
               </table>
+              </div>
             </div>
           )}
           {tab === "docs" && (
-            <div className="pane-scroll">
-              {info.description && <p className="note">{info.description}</p>}
-              {(info.resources ?? []).length === 0 && <div className="empty-inline">这个扩展没有附带资料。</div>}
-              <ul className="docs">
-                {(info.resources ?? []).map((item) => (
-                  <li key={item.url}><span>{item.name}</span><button type="button" className="text" onClick={() => void api.openExternal(item.url)}>下载</button></li>
-                ))}
-              </ul>
+            <div className="docs-pane">
+              <section className="docs-overview" aria-labelledby="docs-model-title">
+                <div className="docs-heading"><h2 id="docs-model-title">{info.name} 型号资料</h2>{info.version && <span className="docs-version">扩展 {info.version}</span>}</div>
+                {info.description && <p className="docs-description">{info.description}</p>}
+                <dl className="docs-meta">
+                  <div><dt>默认波特率</dt><dd>{info.defaultBaud.toLocaleString()} bps</dd></div>
+                  <div><dt>附带资源</dt><dd>{(info.resources ?? []).length} 份</dd></div>
+                </dl>
+              </section>
+              <section className="docs-resources" aria-labelledby="docs-resources-title">
+                <h2 id="docs-resources-title">文档与开发工具</h2>
+                {(info.resources ?? []).length > 0 ? (
+                  <ul className="resource-list">
+                    {info.resources.map((item) => {
+                      const details = resourceDetails(item.url);
+                      return (
+                        <li key={item.url}>
+                          <button type="button" className="resource-link" onClick={() => void api.openExternal(item.url).catch((error) => onMessage(`无法打开${item.name}。${explain(error)}`))}>
+                            <span className="resource-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 3H6v18h12V7Zm0 0v4h4M9 12h6M9 16h6" /></svg></span>
+                            <span className="resource-copy"><strong>{item.name}</strong><small><span className="resource-kind">{details.kind}</span><span className="resource-filename" title={item.url}>{details.filename}</span></small></span>
+                            <span className="resource-action">{details.download ? "下载" : "打开"}<svg viewBox="0 0 20 20" aria-hidden="true">{details.download ? <path d="M10 3v10m-4-4 4 4 4-4M4 15v2h12v-2" /> : <path d="M11 4h5v5M16 4l-8 8M8 4H4v12h12v-4" />}</svg></span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <div className="docs-empty"><h3>暂无附带资料</h3><p>此型号的扩展尚未提供文档或开发工具。可在订阅页检查是否有扩展更新。</p></div>
+                )}
+              </section>
             </div>
           )}
         </div>
@@ -825,36 +993,52 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
   );
 
   async function toggleConnect() {
+    if (connectionRequest.current || (!connected && !port)) return;
+    connectionRequest.current = true;
+    setConnectionBusy(true);
+    setConnectionError("");
     try {
       if (connected) {
+        scanFlag.current += 1;
+        setScanning(false);
         await api.disconnect();
         setConnected(false);
-        setScanning(false);
-        scanFlag.current += 1;
+        setServos([]);
+        setSelected(null);
+        setBroadcast(false);
+        setScanAttempted(false);
+        clearFeedback();
       } else {
         await api.connect(port, baud);
         setConnected(true);
         onMessage(`已连接 ${port}`);
       }
     } catch (error) {
-      onMessage(explain(error));
+      const message = explain(error);
+      setConnectionError(message);
+      onMessage(message);
+    } finally {
+      connectionRequest.current = false;
+      setConnectionBusy(false);
     }
   }
 }
 
-function appendHistory(prev: Record<number, number[]>, samples: Sample[]) {
+function appendHistory(prev: TelemetryHistory, samples: Sample[]) {
   const next = { ...prev };
+  const time = Date.now();
   for (const sample of samples) {
-    const series = [...(next[sample.address] || []), sample.value].slice(-180);
+    if (!Number.isFinite(sample.value)) continue;
+    const series = [...(next[sample.address] || []), { time, value: sample.value }].slice(-180);
     next[sample.address] = series;
   }
   return next;
 }
 
-function lastValues(history: Record<number, number[]>) {
+function lastValues(history: TelemetryHistory) {
   const values: Record<number, number> = {};
   for (const [address, series] of Object.entries(history)) {
-    if (series.length) values[Number(address)] = series[series.length - 1];
+    if (series.length) values[Number(address)] = series[series.length - 1].value;
   }
   return values;
 }
@@ -876,6 +1060,36 @@ function formatNumber(value: number) {
   return Number.isInteger(value) ? String(value) : value.toFixed(3).replace(/0+$/, "").replace(/\.$/, "");
 }
 
+function registerLabel(register: ExtensionInfo["registers"][number]) {
+  if (!register.unit) return register.name;
+  const name = register.name.replace(/\s*[（(][^()（）]*[)）]\s*$/, "");
+  return `${name} (${register.unit})`;
+}
+
+function metricLabel(register: ExtensionInfo["registers"][number]) {
+  const name = register.name.replace(/^当前/, "");
+  return register.unit ? name.replace(/\s*[（(][^()（）]*[)）]\s*$/, "") : name;
+}
+
+function chartColor(index: number): CSSProperties {
+  return { "--series-color": `var(--chart-color-${index % 6 + 1})` } as CSSProperties;
+}
+
+function resourceDetails(url: string) {
+  try {
+    const parsed = new URL(url);
+    const basename = parsed.pathname.split("/").pop() || parsed.hostname;
+    let filename = basename;
+    try { filename = decodeURIComponent(basename); } catch { /* Keep the original filename if it is not URI encoded. */ }
+    const extension = filename.match(/\.([a-z0-9]+)$/i)?.[1].toLowerCase() || "";
+    const download = ["zip", "7z", "rar", "gz", "tar", "xrpkg"].includes(extension);
+    const kind = download ? `${extension.toUpperCase()} 压缩包` : extension === "pdf" ? "PDF 文档" : extension && extension !== "html" ? `${extension.toUpperCase()} 文件` : "在线资源";
+    return { filename, kind, download };
+  } catch {
+    return { filename: url, kind: "在线资源", download: false };
+  }
+}
+
 function explain(error: unknown) {
   const text = String(error).replace(/^Error:\s*/, "");
   if (text.includes("串口功能需要在桌面应用")) return "串口只能在桌面应用里使用。请打开安装好的程序再连接。";
@@ -886,55 +1100,51 @@ function explain(error: unknown) {
   return text;
 }
 
-const COLORS = ["#0A59F7", "#41BA41", "#ED6F21", "#5C5C5C", "#E84026", "#5B9BFF"];
-
-function Chart({ history, registers, visible }: { history: Record<number, number[]>; registers: ExtensionInfo["registers"]; visible: Record<number, boolean> }) {
-  const wrap = useRef<HTMLDivElement>(null);
-  const ref = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const canvas = ref.current;
-    const parent = wrap.current;
-    if (!canvas || !parent) return;
-    const draw = () => {
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-      const width = canvas.width = Math.max(parent.clientWidth, 1) * devicePixelRatio;
-      const height = canvas.height = Math.max(parent.clientHeight, 1) * devicePixelRatio;
-      ctx.clearRect(0, 0, width, height);
-      ctx.strokeStyle = "rgba(60,60,67,0.16)";
-      ctx.lineWidth = devicePixelRatio;
-      for (let i = 1; i <= 3; i += 1) {
-        const y = (height / 4) * i;
-        ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(width, y);
-        ctx.stroke();
-      }
-      const seriesShown = registers.filter((item) => visible[item.address] !== false);
-      const points = seriesShown.flatMap((item) => history[item.address] || []);
-      if (!points.length) return;
-      const low = Math.min(...points);
-      const high = Math.max(...points);
-      const span = high - low || 1;
-      seriesShown.forEach((item) => {
-        const series = history[item.address] || [];
-        const index = registers.findIndex((register) => register.address === item.address);
-        ctx.beginPath();
-        ctx.strokeStyle = COLORS[index % COLORS.length];
-        ctx.lineWidth = 1.75 * devicePixelRatio;
-        series.forEach((value, point) => {
-          const x = (point / Math.max(series.length - 1, 1)) * width;
-          const y = height - ((value - low) / span) * (height - 8) - 4;
-          if (point === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        });
-        ctx.stroke();
-      });
-    };
-    const observer = new ResizeObserver(draw);
-    observer.observe(parent);
-    draw();
-    return () => observer.disconnect();
-  }, [history, registers, visible]);
-  return <div className="plot" ref={wrap}><canvas ref={ref} /></div>;
+function Chart({ history, registers, visible }: { history: TelemetryHistory; registers: ExtensionInfo["registers"]; visible: Record<number, boolean> }) {
+  const channels = registers.map((register, index) => ({ register, index, series: history[register.address] || [] }))
+    .filter(({ register }) => visible[register.address] !== false);
+  if (channels.length === 0) return <div className="plot plot-empty" role="status">选择至少一个通道查看曲线。</div>;
+  const points = channels.flatMap(({ series }) => series);
+  if (points.length === 0) return <div className="plot plot-empty" role="status">尚未收到所选通道的数据，请检查设备连接。</div>;
+  const values = points.map((point) => point.value);
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const padding = (max - min) * 0.05 || Math.max(Math.abs(max) * 0.05, 1);
+  const low = min - padding;
+  const high = max + padding;
+  const firstTime = Math.min(...points.map((point) => point.time));
+  const duration = Math.max(...points.map((point) => point.time)) - firstTime;
+  const coordinate = (point: HistoryPoint) => ({
+    x: duration > 0 ? ((point.time - firstTime) / duration) * 1000 : 1000,
+    y: 100 - ((point.value - low) / (high - low)) * 100,
+  });
+  const units = new Set(channels.map(({ register }) => register.unit || "数值"));
+  const axisUnit = units.size === 1 ? [...units][0] : "数值，单位见图例";
+  const axisNumber = (value: number) => String(Number(value.toPrecision(4)));
+  const seconds = (time: number) => `${formatNumber(time / 1000)} 秒`;
+  return (
+    <div className="plot chart-graph" role="img" aria-label={`叠加曲线：${channels.map(({ register }) => registerLabel(register)).join("、")}，最近 ${seconds(duration)}，共用数值刻度，单位见图例`}>
+      <div className="chart-y" aria-label={`纵轴：${axisUnit}`}>
+        <span>{axisNumber(high)}</span><span>{axisNumber((high + low) / 2)}</span><span>{axisNumber(low)}</span>
+      </div>
+      <svg viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+        {[0, 50, 100].map((y) => <line key={y} className="chart-grid" x1="0" x2="1000" y1={y} y2={y} vectorEffect="non-scaling-stroke" />)}
+        {channels.filter(({ series }) => series.length > 0).map(({ register, series, index }) => {
+          const coordinates = series.map(coordinate);
+          return (
+            <g key={register.address} style={chartColor(index)}>
+              <title>{registerLabel(register)}</title>
+              <polyline className="chart-line" data-address={register.address} points={coordinates.map((point) => `${point.x},${point.y}`).join(" ")} fill="none" vectorEffect="non-scaling-stroke" />
+              {series.length === 1 && <circle className="chart-point" cx={coordinates[0].x} cy={coordinates[0].y} r="2" />}
+            </g>
+          );
+        })}
+      </svg>
+      <div className="chart-x" aria-label="距最新采样的时间">
+        <span>{duration > 0 ? `−${seconds(duration)}` : ""}</span>
+        <span>{duration > 0 ? `−${seconds(duration / 2)}` : ""}</span>
+        <span>0 秒</span>
+      </div>
+    </div>
+  );
 }

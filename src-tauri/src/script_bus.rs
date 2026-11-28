@@ -1,0 +1,684 @@
+//! API 2 owns its wire format. This layer never invokes a built-in checksum/parser.
+use crate::{
+    bus::{self, Session},
+    extension::{self, Runtime},
+    model::*,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    io::{ErrorKind, Read, Write},
+    time::{Duration, Instant},
+};
+
+pub const MAX_BUFFER: usize = 16_384;
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Encoded {
+    pub tx: Vec<u8>,
+    pub expect_response: bool,
+    pub timeout_ms: u64,
+    #[serde(default)]
+    pub context: Value,
+}
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Decoded {
+    pub status: String,
+    pub consumed: usize,
+    #[serde(default)]
+    pub value: Value,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default = "yes")]
+    pub matched: bool,
+}
+fn yes() -> bool {
+    true
+}
+fn is_new(s: &Session) -> Result<bool, String> {
+    Ok(s.loaded.as_ref().ok_or("还没有加载扩展")?.info.api_version == 2)
+}
+fn narrow<T: TryFrom<u32>>(n: u32) -> Result<T, String> {
+    T::try_from(n).map_err(|_| "ID 或地址超出旧协议范围".into())
+}
+fn runtime(s: &Session) -> Result<&Runtime, String> {
+    s.loaded
+        .as_ref()
+        .and_then(|l| l.runtime.as_ref())
+        .ok_or("缺少 API 2 运行时".into())
+}
+
+pub fn encode(rt: &Runtime, request: Value) -> Result<Encoded, String> {
+    let encoded: Encoded = serde_json::from_value(rt.call("encode", request)?)
+        .map_err(|e| format!("encode 返回值无效：{e}"))?;
+    if encoded.tx.is_empty()
+        || encoded.tx.len() > MAX_BUFFER
+        || !(1..=10_000).contains(&encoded.timeout_ms)
+    {
+        return Err("发送帧必须为 1–16384 字节，超时必须为 1–10000 ms".into());
+    }
+    Ok(encoded)
+}
+
+pub fn decode(rt: &Runtime, buffer: &[u8], context: &Value) -> Result<Decoded, String> {
+    let decoded: Decoded =
+        serde_json::from_value(rt.call("decode", json!({"buffer": buffer, "context": context}))?)
+            .map_err(|e| format!("decode 返回值无效：{e}"))?;
+    match decoded.status.as_str() {
+        "needMore" if decoded.consumed == 0 => (),
+        "frame" | "discard" if decoded.consumed > 0 && decoded.consumed <= buffer.len() => (),
+        _ => return Err("decode 状态或 consumed 无效；完整帧和丢弃数据必须推进缓冲区".into()),
+    }
+    Ok(decoded)
+}
+
+fn drain(
+    rt: &Runtime,
+    buffer: &mut Vec<u8>,
+    context: &Value,
+    last_error: &mut Option<String>,
+) -> Result<Option<Value>, String> {
+    while !buffer.is_empty() {
+        let result = decode(rt, buffer, context)?;
+        if result.status == "needMore" {
+            return Ok(None);
+        }
+        buffer.drain(..result.consumed);
+        if result.status == "discard" || !result.matched {
+            if result.error.is_some() {
+                *last_error = result.error;
+            }
+            continue;
+        }
+        if let Some(error) = result.error {
+            return Err(error);
+        }
+        return Ok(Some(result.value));
+    }
+    Ok(None)
+}
+
+pub fn transfer<P: Read + Write + ?Sized>(
+    rt: &Runtime,
+    port: &mut P,
+    buffer: &mut Vec<u8>,
+    request: &Encoded,
+) -> Result<Value, String> {
+    // Preserve surplus bytes; the extension matches replies using request context.
+    port.write_all(&request.tx)
+        .map_err(|e| format!("发送失败：{e}"))?;
+    port.flush().map_err(|e| format!("发送失败：{e}"))?;
+    if !request.expect_response {
+        return Ok(Value::Null);
+    }
+    let start = Instant::now();
+    let mut last_error = None;
+    let mut chunk = [0u8; 256];
+    while start.elapsed() < Duration::from_millis(request.timeout_ms) {
+        if let Some(value) = drain(rt, buffer, &request.context, &mut last_error)? {
+            return Ok(value);
+        }
+        match port.read(&mut chunk) {
+            Ok(n) => {
+                buffer.extend_from_slice(&chunk[..n]);
+                if buffer.len() > MAX_BUFFER {
+                    buffer.clear();
+                    return Err("接收缓冲区超过 16384 字节".into());
+                }
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => (),
+            Err(e) => return Err(format!("接收失败：{e}")),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| "等待扩展响应超时".into()))
+}
+
+pub fn execute(s: &mut Session, operation: &str, args: Value) -> Result<Value, String> {
+    if s.port.is_none() {
+        return Err("请先连接串口".into());
+    }
+    let request = json!({"operation": operation, "args": args});
+    let plan = runtime(s)?.call("plan", request.clone())?;
+    let steps = if plan.is_null() {
+        vec![json!({"kind":"request", "request":request})]
+    } else {
+        plan.as_array()
+            .ok_or("plan 必须返回步骤数组或 null")?
+            .clone()
+    };
+    validate_plan(&steps)?;
+    let mut value = Value::Null;
+    for step in steps {
+        match step["kind"].as_str() {
+            Some("request") => {
+                let encoded = encode(runtime(s)?, step["request"].clone())?;
+                let rt = s.loaded.as_ref().unwrap().runtime.as_ref().unwrap();
+                value = transfer(
+                    rt,
+                    s.port.as_mut().unwrap().as_mut(),
+                    &mut s.rx_buffer,
+                    &encoded,
+                )?;
+            }
+            Some("delay") => {
+                let ms = step["ms"].as_u64().ok_or("delay.ms 无效")?;
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+            Some("baud") => {
+                let baud = step["baud"]
+                    .as_u64()
+                    .filter(|n| *n > 0 && *n <= u32::MAX as u64)
+                    .ok_or("baud 无效")? as u32;
+                let name = s.port_name.clone().ok_or("串口未连接")?;
+                bus::connect(s, &name, baud)?;
+            }
+            _ => return Err("未知动作步骤".into()),
+        }
+    }
+    Ok(value)
+}
+
+fn validate_plan(steps: &[Value]) -> Result<(), String> {
+    if steps.is_empty() || steps.len() > 64 {
+        return Err("动作步骤必须为 1–64 项".into());
+    }
+    let mut total = 0;
+    for step in steps {
+        match step["kind"].as_str() {
+            Some("request") if step["request"].is_object() => (),
+            Some("delay") => {
+                let ms = step["ms"]
+                    .as_u64()
+                    .filter(|n| *n <= 10_000)
+                    .ok_or("延时必须为 0–10000 ms")?;
+                total += ms;
+                if total > 10_000 {
+                    return Err("动作延时总计超过 10 秒".into());
+                }
+            }
+            Some("baud")
+                if step["baud"]
+                    .as_u64()
+                    .is_some_and(|n| n > 0 && n <= u32::MAX as u64) =>
+            {
+                ()
+            }
+            _ => return Err("动作步骤格式无效".into()),
+        }
+    }
+    Ok(())
+}
+
+pub fn ping(s: &mut Session, id: u32) -> Result<bool, String> {
+    if !is_new(s)? {
+        return bus::ping(s, narrow(id)?);
+    }
+    match execute(s, "ping", json!({"id":id})) {
+        Ok(v) => Ok(v.as_bool().unwrap_or(true)),
+        Err(e) if e == "等待扩展响应超时" => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+pub fn read_register(s: &mut Session, id: u32, address: u32) -> Result<f64, String> {
+    if !is_new(s)? {
+        return bus::read_register(s, narrow(id)?, narrow(address)?);
+    }
+    let register = s
+        .loaded
+        .as_ref()
+        .unwrap()
+        .info
+        .registers
+        .iter()
+        .find(|r| r.address == address)
+        .ok_or("扩展没有这个寄存器")?
+        .clone();
+    let value = execute(
+        s,
+        "readRegister",
+        json!({"id":id,"address":address,"register":register}),
+    )?;
+    value
+        .as_f64()
+        .filter(|v| v.is_finite())
+        .ok_or("扩展读取结果必须为有限数值".into())
+}
+pub fn write_register(s: &mut Session, id: u32, address: u32, value: f64) -> Result<(), String> {
+    if !value.is_finite() {
+        return Err("写入值必须为有限数值".into());
+    }
+    if !is_new(s)? {
+        return bus::write_register(s, narrow(id)?, narrow(address)?, value);
+    }
+    let register = s
+        .loaded
+        .as_ref()
+        .unwrap()
+        .info
+        .registers
+        .iter()
+        .find(|r| r.address == address)
+        .ok_or("扩展没有这个寄存器")?
+        .clone();
+    if register.access != "rw" {
+        return Err("这个寄存器只读".into());
+    }
+    execute(
+        s,
+        "writeRegister",
+        json!({"id":id,"address":address,"value":value,"register":register}),
+    )
+    .map(|_| ())
+}
+pub fn read_all(s: &mut Session, id: u32) -> Result<Vec<RegisterValue>, String> {
+    if !is_new(s)? {
+        return bus::read_all(s, narrow(id)?);
+    }
+    let addresses: Vec<u32> = s
+        .loaded
+        .as_ref()
+        .unwrap()
+        .info
+        .registers
+        .iter()
+        .map(|r| r.address)
+        .collect();
+    Ok(addresses
+        .into_iter()
+        .map(|address| match read_register(s, id, address) {
+            Ok(value) => RegisterValue {
+                address,
+                value: Some(value),
+                error: None,
+            },
+            Err(error) => RegisterValue {
+                address,
+                value: None,
+                error: Some(error),
+            },
+        })
+        .collect())
+}
+pub fn poll(s: &mut Session, id: u32) -> Result<Vec<Sample>, String> {
+    if !is_new(s)? {
+        return bus::poll(s, narrow(id)?);
+    }
+    let regs: Vec<RegisterDef> =
+        crate::protocol::telemetry_registers(&s.loaded.as_ref().unwrap().info)
+            .into_iter()
+            .cloned()
+            .collect();
+    Ok(regs
+        .into_iter()
+        .filter_map(|r| {
+            read_register(s, id, r.address).ok().map(|value| Sample {
+                address: r.address,
+                name: r.name,
+                role: r.role,
+                unit: r.unit,
+                value,
+            })
+        })
+        .collect())
+}
+pub fn run_action(
+    s: &mut Session,
+    id: u32,
+    new_id: u32,
+    action: String,
+    position: f64,
+    speed: f64,
+    accel: f64,
+    baud: u32,
+) -> Result<ActionResult, String> {
+    if !is_new(s)? {
+        return bus::run_action(
+            s,
+            bus::ActionRequest {
+                id: narrow(id)?,
+                new_id: narrow(new_id)?,
+                action,
+                position,
+                speed,
+                accel,
+                baud,
+            },
+        );
+    }
+    let old_baud = s.baud;
+    execute(
+        s,
+        &action,
+        json!({"id":id,"newId":new_id,"position":position,"speed":speed,"accel":accel,"baud":baud}),
+    )?;
+    Ok(ActionResult {
+        message: "扩展动作已执行".into(),
+        switched_baud: if s.baud != old_baud {
+            Some(s.baud)
+        } else {
+            None
+        },
+    })
+}
+
+/// Offline preview uses exactly the same runtime and stream decoder, without a port.
+pub fn preview(source: &str, request: Value, chunks: Vec<Vec<u8>>) -> Result<Value, String> {
+    let info = extension::load_info(source)?;
+    if info.api_version != 2 {
+        return Err("报文工作台需要 API 2 扩展".into());
+    }
+    let rt = Runtime::new(source)?;
+    let plan = rt.call("plan", request.clone())?;
+    let steps = if plan.is_null() {
+        vec![json!({"kind":"request","request":request})]
+    } else {
+        plan.as_array()
+            .ok_or("plan 必须返回步骤数组或 null")?
+            .clone()
+    };
+    validate_plan(&steps)?;
+    let mut previews = Vec::new();
+    let mut encoded = None;
+    for step in steps {
+        if step["kind"] == "request" {
+            let frame = encode(&rt, step["request"].clone())?;
+            if encoded.is_none() {
+                encoded = Some(serde_json::to_value(&frame).unwrap());
+            }
+            previews.push(json!({"kind":"request","encoded":frame}));
+        } else {
+            previews.push(step);
+        }
+    }
+    let encoded: Encoded = serde_json::from_value(encoded.ok_or("预览动作至少需要一个发送步骤")?)
+        .map_err(|e| e.to_string())?;
+    let mut buffer = Vec::new();
+    let mut results = Vec::new();
+    for chunk in chunks {
+        buffer.extend(chunk);
+        if buffer.len() > MAX_BUFFER {
+            return Err("测试报文过大".into());
+        }
+        while !buffer.is_empty() {
+            let result = decode(&rt, &buffer, &encoded.context)?;
+            let more = result.status == "needMore";
+            buffer.drain(..result.consumed);
+            results.push(serde_json::to_value(result).unwrap());
+            if more {
+                break;
+            }
+        }
+    }
+    Ok(json!({"encoded":encoded,"plan":plan,"steps":previews,"results":results,"remaining":buffer}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    const SOURCE: &str = include_str!("../../tests/fixtures/custom-extension.js");
+    fn fixture() -> Value {
+        serde_json::from_str(include_str!("../../tests/fixtures/custom-wire.json")).unwrap()
+    }
+    fn bytes(v: &Value) -> Vec<u8> {
+        serde_json::from_value(v.clone()).unwrap()
+    }
+    struct Wire {
+        chunks: VecDeque<Vec<u8>>,
+        sent: Vec<u8>,
+    }
+    impl Read for Wire {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(mut chunk) = self.chunks.pop_front() {
+                let n = chunk.len().min(out.len());
+                out[..n].copy_from_slice(&chunk[..n]);
+                if n < chunk.len() {
+                    chunk.drain(..n);
+                    self.chunks.push_front(chunk);
+                }
+                Ok(n)
+            } else {
+                Err(std::io::Error::from(ErrorKind::TimedOut))
+            }
+        }
+    }
+    impl Write for Wire {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.sent.extend(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    #[test]
+    fn boa_compiles_generated_custom_protocol_and_handles_streams() {
+        let data = fixture();
+        let rx = bytes(&data["rx"]);
+        let rt = Runtime::new(SOURCE).unwrap();
+        let encoded = encode(&rt, data["request"].clone()).unwrap();
+        assert_eq!(encoded.tx, bytes(&data["tx"]));
+        let mut noise = vec![0, 99];
+        noise.extend(&rx[..4]);
+        let mut rest = rx[4..].to_vec();
+        rest.extend(&rx);
+        let mut wire = Wire {
+            chunks: VecDeque::from([noise, rest]),
+            sent: vec![],
+        };
+        let mut buffer = vec![];
+        assert_eq!(
+            transfer(&rt, &mut wire, &mut buffer, &encoded).unwrap(),
+            data["value"]
+        );
+        assert_eq!(buffer, rx);
+        assert_eq!(wire.sent, encoded.tx);
+        assert_eq!(
+            drain(&rt, &mut buffer, &encoded.context, &mut None).unwrap(),
+            Some(data["value"].clone())
+        );
+        assert!(buffer.is_empty());
+    }
+    #[test]
+    fn invalid_checksum_and_missing_ack_never_succeed() {
+        let data = fixture();
+        let rt = Runtime::new(SOURCE).unwrap();
+        let mut encoded = encode(&rt, data["request"].clone()).unwrap();
+        encoded.timeout_ms = 10;
+        let mut rx = bytes(&data["rx"]);
+        let i = rx.len() - 2;
+        rx[i] ^= 1;
+        let mut wire = Wire {
+            chunks: VecDeque::from([rx]),
+            sent: vec![],
+        };
+        assert!(transfer(&rt, &mut wire, &mut vec![], &encoded)
+            .unwrap_err()
+            .contains("校验失败"));
+        assert!(transfer(&rt, &mut wire, &mut vec![], &encoded)
+            .unwrap_err()
+            .contains("超时"));
+        encoded.expect_response = false;
+        assert!(transfer(&rt, &mut wire, &mut vec![], &encoded)
+            .unwrap()
+            .is_null());
+    }
+    #[test]
+    fn offline_preview_retains_partial_frames_and_matches_physical_codec() {
+        let data = fixture();
+        let rx = bytes(&data["rx"]);
+        let result = preview(
+            SOURCE,
+            data["request"].clone(),
+            vec![rx[..3].to_vec(), rx[3..].to_vec()],
+        )
+        .unwrap();
+        assert_eq!(result["results"][0]["status"], "needMore");
+        assert_eq!(result["results"][1]["value"], data["value"]);
+        assert_eq!(result["remaining"], json!([]));
+    }
+    #[test]
+    fn custom_errors_and_non_advancing_decoders_are_rejected() {
+        let rt=Runtime::new("globalThis.Extension={encode(){throw Error('user checksum error')},decode(){return {status:'frame',consumed:0}}}").unwrap();
+        assert!(encode(&rt, json!({}))
+            .unwrap_err()
+            .contains("user checksum error"));
+        assert!(decode(&rt, &[1], &Value::Null)
+            .unwrap_err()
+            .contains("consumed"));
+    }
+    #[test]
+    fn api_two_metadata_keeps_wide_action_addresses() {
+        let source = SOURCE.replace("\"address\":0", "\"address\":70000");
+        let info = extension::load_info(&source).unwrap();
+        assert_eq!(info.registers[0].address, 70000);
+        assert_eq!(info.operations.move_to.unwrap().address, 70000);
+    }
+    #[test]
+    fn runtime_limits_stop_unbounded_user_loops() {
+        let rt =
+            Runtime::new("globalThis.Extension={encode(){while(true){}},decode(){}};").unwrap();
+        assert!(rt.call("encode", Value::Null).is_err());
+        assert!(extension::load_info("while(true){}").is_err());
+    }
+    #[test]
+    fn unsupported_versions_are_not_routed_to_legacy() {
+        let source = SOURCE.replace("\"apiVersion\":2", "\"apiVersion\":99");
+        // Generated metadata is constructed by the shared runtime.
+        let source = source.replace("apiVersion:2", "apiVersion:99");
+        assert!(extension::load_info(&source)
+            .unwrap_err()
+            .contains("不支持扩展 API"));
+    }
+
+    struct Port(Wire);
+    impl Read for Port {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(b)
+        }
+    }
+    impl Write for Port {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.write(b)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl serialport::SerialPort for Port {
+        fn name(&self) -> Option<String> {
+            Some("mock".into())
+        }
+        fn baud_rate(&self) -> serialport::Result<u32> {
+            Ok(115200)
+        }
+        fn data_bits(&self) -> serialport::Result<serialport::DataBits> {
+            Ok(serialport::DataBits::Eight)
+        }
+        fn flow_control(&self) -> serialport::Result<serialport::FlowControl> {
+            Ok(serialport::FlowControl::None)
+        }
+        fn parity(&self) -> serialport::Result<serialport::Parity> {
+            Ok(serialport::Parity::None)
+        }
+        fn stop_bits(&self) -> serialport::Result<serialport::StopBits> {
+            Ok(serialport::StopBits::One)
+        }
+        fn timeout(&self) -> Duration {
+            Duration::from_millis(1)
+        }
+        fn set_baud_rate(&mut self, _: u32) -> serialport::Result<()> {
+            Ok(())
+        }
+        fn set_data_bits(&mut self, _: serialport::DataBits) -> serialport::Result<()> {
+            Ok(())
+        }
+        fn set_flow_control(&mut self, _: serialport::FlowControl) -> serialport::Result<()> {
+            Ok(())
+        }
+        fn set_parity(&mut self, _: serialport::Parity) -> serialport::Result<()> {
+            Ok(())
+        }
+        fn set_stop_bits(&mut self, _: serialport::StopBits) -> serialport::Result<()> {
+            Ok(())
+        }
+        fn set_timeout(&mut self, _: Duration) -> serialport::Result<()> {
+            Ok(())
+        }
+        fn write_request_to_send(&mut self, _: bool) -> serialport::Result<()> {
+            Ok(())
+        }
+        fn write_data_terminal_ready(&mut self, _: bool) -> serialport::Result<()> {
+            Ok(())
+        }
+        fn read_clear_to_send(&mut self) -> serialport::Result<bool> {
+            Ok(true)
+        }
+        fn read_data_set_ready(&mut self) -> serialport::Result<bool> {
+            Ok(true)
+        }
+        fn read_ring_indicator(&mut self) -> serialport::Result<bool> {
+            Ok(false)
+        }
+        fn read_carrier_detect(&mut self) -> serialport::Result<bool> {
+            Ok(true)
+        }
+        fn bytes_to_read(&self) -> serialport::Result<u32> {
+            Ok(0)
+        }
+        fn bytes_to_write(&self) -> serialport::Result<u32> {
+            Ok(0)
+        }
+        fn clear(&self, _: serialport::ClearBuffer) -> serialport::Result<()> {
+            panic!("API 2 must not clear buffered serial data")
+        }
+        fn try_clone(&self) -> serialport::Result<Box<dyn serialport::SerialPort>> {
+            Err(serialport::Error::new(
+                serialport::ErrorKind::Unknown,
+                "unsupported",
+            ))
+        }
+        fn set_break(&self) -> serialport::Result<()> {
+            Ok(())
+        }
+        fn clear_break(&self) -> serialport::Result<()> {
+            Ok(())
+        }
+    }
+    #[test]
+    fn session_dispatches_ping_read_write_and_multistep_action_to_extension() {
+        let responder = Runtime::new(&SOURCE.replace(
+            "\"tx\":{\"header\":\"E1 09\"",
+            "\"tx\":{\"header\":\"E2 0A\"",
+        ))
+        .unwrap();
+        let ping_rx = encode(&responder, json!({"operation":"ping","args":{"id":1}}))
+            .unwrap()
+            .tx;
+        let ack = encode(
+            &responder,
+            json!({"operation":"writeRegister","args":{"id":1,"address":0,"value":0}}),
+        )
+        .unwrap()
+        .tx;
+        let mut s = Session::new();
+        let source=format!("{SOURCE}\nglobalThis.Extension.plan=function(r){{ if(r.operation!=='move')return null;return [{{kind:'request',request:{{operation:'writeRegister',args:{{id:r.args.id,address:0,value:r.args.position}}}}}},{{kind:'delay',ms:1}},{{kind:'request',request:{{operation:'writeRegister',args:{{id:r.args.id,address:0,value:0}}}}}}]; }};");
+        bus::install_extension(&mut s, &source, "local://test").unwrap();
+        s.port = Some(Box::new(Port(Wire {
+            chunks: VecDeque::from([
+                ping_rx,
+                bytes(&fixture()["rx"]),
+                ack.clone(),
+                ack.clone(),
+                ack,
+            ]),
+            sent: vec![],
+        })));
+        assert!(ping(&mut s, 1).unwrap());
+        assert_eq!(read_register(&mut s, 1, 0).unwrap(), 4660.0);
+        write_register(&mut s, 1, 0, 12.0).unwrap();
+        assert!(run_action(&mut s, 1, 2, "move".into(), 100.0, 0.0, 0.0, 115200).is_ok());
+        assert!(validate_plan(&[json!({"kind":"delay","ms":u64::MAX})]).is_err());
+    }
+}

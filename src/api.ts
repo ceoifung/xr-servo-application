@@ -15,10 +15,16 @@ async function inApp<T>(command: string, args?: Record<string, unknown>): Promis
   if (command === "load_extension" && typeof args?.url === "string") {
     const response = await fetch(args.url);
     if (!response.ok) throw new Error(`扩展请求失败：HTTP ${response.status}`);
-    return installSource(await response.text(), args.url) as T;
+    return await installSource(await response.text(), args.url) as T;
   }
   if (command === "install_extension" && typeof args?.source === "string" && typeof args.url === "string") {
-    return installSource(args.source, args.url) as T;
+    return await inspectSource(args.source) as T;
+  }
+  if (command === "inspect_extension" && typeof args?.source === "string") {
+    return await inspectSource(args.source) as T;
+  }
+  if (command === "preview_extension" && typeof args?.source === "string") {
+    return await workerCall({source:args.source,request:args.request,chunks:args.chunks}) as T;
   }
   if (command === "open_external" && typeof args?.url === "string") {
     window.open(args.url, "_blank", "noopener");
@@ -36,14 +42,38 @@ async function inApp<T>(command: string, args?: Record<string, unknown>): Promis
   throw new Error("串口功能需要在桌面应用里使用");
 }
 
-function installSource(source: string, url: string): ExtensionInfo {
-  const info = new Function(`${source}\nreturn new globalThis.Extension().getInfo();`)() as ExtensionInfo;
-  info.extraActions = info.extraActions ?? [];
-  info.resources = info.resources ?? [];
-  if (info.cover && !info.cover.startsWith("http") && !info.cover.startsWith("data:")) {
-    const slash = url.lastIndexOf("/");
-    info.cover = slash >= 0 ? `${url.slice(0, slash)}/${info.cover.replace(/^\//, "")}` : info.cover;
-  }
+function workerCall(args: Record<string, unknown>): Promise<unknown> {
+  return new Promise((resolve,reject) => {
+    const worker=new Worker(new URL('./extension-worker.ts',import.meta.url),{type:'module'});
+    const timer=setTimeout(()=>{worker.terminate();reject(new Error('扩展脚本执行超时'));},3000);
+    const finish=()=>{clearTimeout(timer);worker.terminate();};
+    worker.onmessage=event=>{finish();if(event.data.error)reject(new Error(event.data.error));else resolve(event.data.info ?? event.data.result);};
+    worker.onerror=event=>{finish();reject(new Error(event.message));};worker.postMessage(args);
+  });
+}
+async function inspectSource(source: string): Promise<ExtensionInfo> {
+  const info=await workerCall({source}) as ExtensionInfo;
+  info.operations ??= {};info.extraActions ??=[];info.resources ??=[];return info;
+}
+export interface PreviewResult {encoded:{tx:number[];expectResponse:boolean;timeoutMs:number;context:unknown};plan:unknown;steps?:{kind:string;encoded?:{tx:number[]};ms?:number;baud?:number}[];results:{status:string;consumed:number;value?:unknown;error?:string;matched?:boolean}[];remaining:number[]}
+const packageResources=new Map<string,{name:string;bytes:Uint8Array}>();
+export function resolvePackageResources(info: ExtensionInfo, assets: Record<string,Uint8Array> = {}): ExtensionInfo {
+  packageResources.clear();
+  return {...info,resources:(info.resources||[]).map((resource,i)=>{
+    const path=resource.url.replace(/^\.\//,'');const bytes=assets[path];if(!bytes)return resource;
+    const token=`package-resource:${i}/${encodeURIComponent(path.split('/').pop()||'resource')}`;packageResources.set(token,{name:path.split('/').pop()||'resource',bytes});return {...resource,url:token};
+  })};
+}
+async function openResource(url:string) {
+  const resource=packageResources.get(url);
+  if(!resource)return inApp<void>('open_external',{url});
+  if(desktopApp() && /\.(pdf|txt|md|csv|png|jpe?g|webp)$/i.test(resource.name))return invoke<void>('open_package_resource',{name:resource.name,bytes:Array.from(resource.bytes)});
+  const href=URL.createObjectURL(new Blob([Uint8Array.from(resource.bytes)]));const a=document.createElement('a');a.href=href;a.download=resource.name;a.click();setTimeout(()=>URL.revokeObjectURL(href),1000);
+}
+
+async function installSource(source: string, url: string): Promise<ExtensionInfo> {
+  const info=await inspectSource(source);
+  if(info.cover && !/^(https?:|data:)/.test(info.cover)) { const slash=url.lastIndexOf('/');if(slash>=0)info.cover=`${url.slice(0,slash)}/${info.cover.replace(/^\//,'')}`; }
   return info;
 }
 
@@ -56,6 +86,8 @@ export const api = {
   },
   loadExtension: (url: string) => inApp<ExtensionInfo>("load_extension", { url }),
   installExtension: (source: string, url: string) => inApp<ExtensionInfo>("install_extension", { source, url }),
+  inspectExtension: (source: string) => inApp<ExtensionInfo>("inspect_extension", { source }),
+  previewExtension: (source: string, request: unknown, chunks: number[][]) => inApp<PreviewResult>("preview_extension", { source, request, chunks }),
   listPorts: () => inApp<string[]>("list_ports"),
   connect: (port: string, baud: number) => inApp<void>("connect", { port, baud }),
   disconnect: () => inApp<void>("disconnect"),
@@ -74,5 +106,5 @@ export const api = {
     newId: number;
   }) => inApp<ActionResult>("run_action", args),
   appTarget: () => inApp<string>("app_target"),
-  openExternal: (url: string) => inApp<void>("open_external", { url }),
+  openExternal: openResource,
 };

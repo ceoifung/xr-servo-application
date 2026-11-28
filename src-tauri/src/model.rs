@@ -1,5 +1,26 @@
 use serde::{Deserialize, Serialize};
 
+fn legacy_api() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SerialSettings {
+    pub data_bits: u8,
+    pub stop_bits: u8,
+    pub parity: String,
+}
+impl Default for SerialSettings {
+    fn default() -> Self {
+        Self {
+            data_bits: 8,
+            stop_bits: 1,
+            parity: "none".into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Catalog {
@@ -24,6 +45,10 @@ pub struct CatalogEntry {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionInfo {
+    #[serde(default = "legacy_api")]
+    pub api_version: u32,
+    #[serde(default)]
+    pub serial: SerialSettings,
     pub id: String,
     pub name: String,
     pub description: String,
@@ -34,7 +59,7 @@ pub struct ExtensionInfo {
     pub default_baud: u32,
     #[serde(default)]
     pub scan: ScanRange,
-    pub broadcast_id: u8,
+    pub broadcast_id: u32,
     pub protocol: ProtocolSpec,
     pub motion: MotionSpec,
     pub registers: Vec<RegisterDef>,
@@ -62,8 +87,8 @@ pub struct UiButton {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanRange {
-    pub from: u8,
-    pub to: u8,
+    pub from: u32,
+    pub to: u32,
 }
 
 impl Default for ScanRange {
@@ -104,7 +129,7 @@ pub struct MotionSpec {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterDef {
-    pub address: u16,
+    pub address: u32,
     pub name: String,
     #[serde(default)]
     pub area: String,
@@ -168,7 +193,7 @@ pub struct Operations {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MoveOp {
-    pub address: u16,
+    pub address: u32,
     pub fields: Vec<MoveField>,
 }
 
@@ -188,7 +213,7 @@ pub struct MoveField {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ByteWrite {
-    pub address: u16,
+    pub address: u32,
     #[serde(default)]
     pub data: Vec<u8>,
     /// `position` 时用当前滑条位置按 size 组字节。
@@ -208,7 +233,7 @@ pub struct ByteWrite {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IdOp {
-    pub address: u16,
+    pub address: u32,
     pub size: u8,
     #[serde(default)]
     pub unlock: bool,
@@ -222,7 +247,7 @@ pub struct IdOp {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BaudOp {
-    pub address: u16,
+    pub address: u32,
     pub size: u8,
     /// `index`、`div100`、`raw`、`map`
     pub encode: String,
@@ -258,7 +283,7 @@ pub struct ResourceLink {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterValue {
-    pub address: u16,
+    pub address: u32,
     pub value: Option<f64>,
     pub error: Option<String>,
 }
@@ -266,7 +291,7 @@ pub struct RegisterValue {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sample {
-    pub address: u16,
+    pub address: u32,
     pub role: String,
     pub name: String,
     pub value: f64,

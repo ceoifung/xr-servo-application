@@ -12,7 +12,13 @@ impl std::fmt::Display for FrameError {
     }
 }
 
-pub fn encode_number(value: f64, size: u8, signed: bool, endian: &str, scale: f64) -> Result<Vec<u8>, FrameError> {
+pub fn encode_number(
+    value: f64,
+    size: u8,
+    signed: bool,
+    endian: &str,
+    scale: f64,
+) -> Result<Vec<u8>, FrameError> {
     if size == 0 || size > 8 {
         return Err(FrameError(format!("不支持的字节长度 {size}")));
     }
@@ -29,7 +35,13 @@ pub fn encode_number(value: f64, size: u8, signed: bool, endian: &str, scale: f6
     Ok(buf)
 }
 
-pub fn decode_number(bytes: &[u8], signed: bool, sign_bit: Option<u8>, endian: &str, scale: f64) -> Result<f64, FrameError> {
+pub fn decode_number(
+    bytes: &[u8],
+    signed: bool,
+    sign_bit: Option<u8>,
+    endian: &str,
+    scale: f64,
+) -> Result<f64, FrameError> {
     if bytes.is_empty() || bytes.len() > 8 {
         return Err(FrameError("回读长度异常".into()));
     }
@@ -61,7 +73,12 @@ pub fn decode_number(bytes: &[u8], signed: bool, sign_bit: Option<u8>, endian: &
     Ok(number as f64 * scale)
 }
 
-pub fn build_instruction(protocol: &ProtocolSpec, id: u8, instruction: u8, params: &[u8]) -> Result<Vec<u8>, FrameError> {
+pub fn build_instruction(
+    protocol: &ProtocolSpec,
+    id: u8,
+    instruction: u8,
+    params: &[u8],
+) -> Result<Vec<u8>, FrameError> {
     match protocol.family.as_str() {
         "v1" => Ok(build_v1(protocol, id, instruction, params)),
         "v2" => Ok(build_v2(id, instruction, params)),
@@ -137,12 +154,7 @@ fn build_v2(id: u8, instruction: u8, params: &[u8]) -> Vec<u8> {
 
 pub fn read_params(protocol: &ProtocolSpec, address: u16, size: u8) -> Vec<u8> {
     if protocol.family == "v2" {
-        vec![
-            (address & 0xFF) as u8,
-            (address >> 8) as u8,
-            size,
-            0,
-        ]
+        vec![(address & 0xFF) as u8, (address >> 8) as u8, size, 0]
     } else {
         vec![address as u8, size]
     }
@@ -207,7 +219,11 @@ fn parse_ruicheng(buffer: &[u8]) -> Option<(Reply, usize)> {
     }
     let command = frame[3];
     let params = frame[4..len - 1].to_vec();
-    let error = if command == 0x80 { params.first().copied().unwrap_or(1) } else { 0 };
+    let error = if command == 0x80 {
+        params.first().copied().unwrap_or(1)
+    } else {
+        0
+    };
     Some((
         Reply {
             id: frame[1],
@@ -248,7 +264,9 @@ fn parse_v1(protocol: &ProtocolSpec, buffer: &[u8]) -> Option<(Reply, usize)> {
 }
 
 fn parse_v2(buffer: &[u8]) -> Option<(Reply, usize)> {
-    let start = buffer.windows(4).position(|w| w[0] == 0xFF && w[1] == 0xFF && w[2] == 0xFD && w[3] != 0xFD)?;
+    let start = buffer
+        .windows(4)
+        .position(|w| w[0] == 0xFF && w[1] == 0xFF && w[2] == 0xFD && w[3] != 0xFD)?;
     if buffer.len() < start + 11 {
         return None;
     }
@@ -317,7 +335,12 @@ fn remove_stuffing(packet: &mut Vec<u8>) {
     *packet = rebuilt;
 }
 
-pub fn encode_move(info: &ExtensionInfo, position: f64, speed: f64, accel: f64) -> Result<(u16, Vec<u8>), FrameError> {
+pub fn encode_move(
+    info: &ExtensionInfo,
+    position: f64,
+    speed: f64,
+    accel: f64,
+) -> Result<(u32, Vec<u8>), FrameError> {
     let op = info
         .operations
         .move_to
@@ -330,7 +353,13 @@ pub fn encode_move(info: &ExtensionInfo, position: f64, speed: f64, accel: f64) 
     Ok((op.address, data))
 }
 
-fn encode_field(info: &ExtensionInfo, field: &MoveField, position: f64, speed: f64, accel: f64) -> Result<Vec<u8>, FrameError> {
+fn encode_field(
+    info: &ExtensionInfo,
+    field: &MoveField,
+    position: f64,
+    speed: f64,
+    accel: f64,
+) -> Result<Vec<u8>, FrameError> {
     if !field.constant.is_empty() {
         return Ok(field.constant.clone());
     }
@@ -346,14 +375,21 @@ fn encode_field(info: &ExtensionInfo, field: &MoveField, position: f64, speed: f
 pub fn register_by_address(info: &ExtensionInfo, address: u16) -> Result<&RegisterDef, FrameError> {
     info.registers
         .iter()
-        .find(|r| r.address == address)
+        .find(|r| r.address == u32::from(address))
         .ok_or_else(|| FrameError(format!("扩展里没有地址 {address}")))
 }
 
 pub fn telemetry_registers(info: &ExtensionInfo) -> Vec<&RegisterDef> {
     info.registers
         .iter()
-        .filter(|r| r.chart || r.gauge.is_some() || matches!(r.role.as_str(), "position" | "speed" | "torque" | "voltage" | "temperature" | "current"))
+        .filter(|r| {
+            r.chart
+                || r.gauge.is_some()
+                || matches!(
+                    r.role.as_str(),
+                    "position" | "speed" | "torque" | "voltage" | "temperature" | "current"
+                )
+        })
         .collect()
 }
 
@@ -373,7 +409,10 @@ mod tests {
 
     #[test]
     fn ruicheng_ping_uses_ab_checksum() {
-        assert_eq!(build_ruicheng(1, 0x02, &[]), vec![0xAB, 0x01, 0x05, 0x02, 0x71]);
+        assert_eq!(
+            build_ruicheng(1, 0x02, &[]),
+            vec![0xAB, 0x01, 0x05, 0x02, 0x71]
+        );
     }
 
     #[test]
@@ -391,7 +430,10 @@ mod tests {
             endian: "little".into(),
         };
         let packet = build_instruction(&protocol, 1, 1, &[]).unwrap();
-        assert_eq!(packet, vec![0xFF, 0xFF, 0xFD, 0x00, 0x01, 0x03, 0x00, 0x01, 0x19, 0x4E]);
+        assert_eq!(
+            packet,
+            vec![0xFF, 0xFF, 0xFD, 0x00, 0x01, 0x03, 0x00, 0x01, 0x19, 0x4E]
+        );
     }
 
     #[test]

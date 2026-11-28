@@ -2,107 +2,139 @@ mod bus;
 mod extension;
 mod model;
 mod protocol;
+mod script_bus;
 
 use std::sync::Mutex;
 use std::time::Duration;
 
 use model::*;
-use tauri::{Manager, State, webview::PageLoadEvent};
+use tauri::{webview::PageLoadEvent, Manager, State};
 
 struct AppState {
     session: Mutex<bus::Session>,
 }
 
 #[tauri::command]
-fn fetch_catalog(url: String) -> Result<Catalog, String> {
+async fn fetch_catalog(url: String) -> Result<Catalog, String> {
     let text = bus::fetch_text(&url)?;
     serde_json::from_str(&text).map_err(|err| format!("目录不是合法的 JSON：{err}"))
 }
 
 #[tauri::command]
-fn load_extension(state: State<AppState>, url: String) -> Result<ExtensionInfo, String> {
+async fn load_extension(state: State<'_, AppState>, url: String) -> Result<ExtensionInfo, String> {
     let mut session = state.session.lock().map_err(|err| err.to_string())?;
     bus::load_extension(&mut session, &url)
 }
 
 #[tauri::command]
-fn install_extension(state: State<AppState>, source: String, url: String) -> Result<ExtensionInfo, String> {
+async fn install_extension(
+    state: State<'_, AppState>,
+    source: String,
+    url: String,
+) -> Result<ExtensionInfo, String> {
     let mut session = state.session.lock().map_err(|err| err.to_string())?;
     bus::install_extension(&mut session, &source, &url)
 }
 
 #[tauri::command]
-fn list_ports() -> Result<Vec<String>, String> {
+async fn list_ports() -> Result<Vec<String>, String> {
     bus::list_ports()
 }
 
 #[tauri::command]
-fn connect(state: State<AppState>, port: String, baud: u32) -> Result<(), String> {
+async fn connect(state: State<'_, AppState>, port: String, baud: u32) -> Result<(), String> {
     let mut session = state.session.lock().map_err(|err| err.to_string())?;
     bus::connect(&mut session, &port, baud)
 }
 
 #[tauri::command]
-fn disconnect(state: State<AppState>) -> Result<(), String> {
+async fn disconnect(state: State<'_, AppState>) -> Result<(), String> {
     let mut session = state.session.lock().map_err(|err| err.to_string())?;
     bus::disconnect(&mut session);
     Ok(())
 }
 
 #[tauri::command]
-fn ping(state: State<AppState>, id: u8) -> Result<bool, String> {
+async fn ping(state: State<'_, AppState>, id: u32) -> Result<bool, String> {
     let mut session = state.session.lock().map_err(|err| err.to_string())?;
-    bus::ping(&mut session, id)
+    script_bus::ping(&mut session, id)
 }
 
 #[tauri::command]
-fn read_register(state: State<AppState>, id: u8, address: u16) -> Result<f64, String> {
+async fn read_register(state: State<'_, AppState>, id: u32, address: u32) -> Result<f64, String> {
     let mut session = state.session.lock().map_err(|err| err.to_string())?;
-    bus::read_register(&mut session, id, address)
+    script_bus::read_register(&mut session, id, address)
 }
 
 #[tauri::command]
-fn write_register(state: State<AppState>, id: u8, address: u16, value: f64) -> Result<(), String> {
+async fn write_register(
+    state: State<'_, AppState>,
+    id: u32,
+    address: u32,
+    value: f64,
+) -> Result<(), String> {
     let mut session = state.session.lock().map_err(|err| err.to_string())?;
-    bus::write_register(&mut session, id, address, value)
+    script_bus::write_register(&mut session, id, address, value)
 }
 
 #[tauri::command]
-fn read_all(state: State<AppState>, id: u8) -> Result<Vec<RegisterValue>, String> {
+async fn read_all(state: State<'_, AppState>, id: u32) -> Result<Vec<RegisterValue>, String> {
     let mut session = state.session.lock().map_err(|err| err.to_string())?;
-    bus::read_all(&mut session, id)
+    script_bus::read_all(&mut session, id)
 }
 
 #[tauri::command]
-fn poll(state: State<AppState>, id: u8) -> Result<Vec<Sample>, String> {
+async fn poll(state: State<'_, AppState>, id: u32) -> Result<Vec<Sample>, String> {
     let mut session = state.session.lock().map_err(|err| err.to_string())?;
-    bus::poll(&mut session, id)
+    script_bus::poll(&mut session, id)
 }
 
 #[tauri::command]
-fn run_action(
-    state: State<AppState>,
-    id: u8,
+async fn run_action(
+    state: State<'_, AppState>,
+    id: u32,
     action: String,
     position: f64,
     speed: f64,
     accel: f64,
     baud: u32,
-    new_id: u8,
+    new_id: u32,
 ) -> Result<ActionResult, String> {
     let mut session = state.session.lock().map_err(|err| err.to_string())?;
-    bus::run_action(
+    script_bus::run_action(
         &mut session,
-        bus::ActionRequest {
-            id,
-            action,
-            position,
-            speed,
-            accel,
-            baud,
-            new_id,
-        },
+        id,
+        new_id,
+        action,
+        position,
+        speed,
+        accel,
+        baud,
     )
+}
+
+#[tauri::command]
+async fn inspect_extension(source: String) -> Result<ExtensionInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let info = extension::load_info(&source)?;
+        if info.api_version == 2 {
+            extension::Runtime::new(&source)?;
+        }
+        Ok(info)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn preview_extension(
+    source: String,
+    request: serde_json::Value,
+    chunks: Vec<Vec<u8>>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || script_bus::preview(&source, request, chunks))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -113,6 +145,32 @@ fn app_target() -> String {
 #[tauri::command]
 fn open_external(url: String) -> Result<(), String> {
     open::that(url).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+async fn open_package_resource(name: String, bytes: Vec<u8>) -> Result<(), String> {
+    if bytes.len() > 16 * 1024 * 1024 || name.is_empty() || name.contains(['/', '\\', ':']) {
+        return Err("资源文件名或大小无效".into());
+    }
+    let ext = std::path::Path::new(&name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    if !["pdf", "txt", "md", "csv", "png", "jpg", "jpeg", "webp"].contains(&ext.as_str()) {
+        return Err("这个资源类型请通过导出扩展包取得".into());
+    }
+    let dir = std::env::temp_dir().join("xr-servo-resources").join(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos()
+            .to_string(),
+    );
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    open::that(path).map_err(|e| e.to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -134,8 +192,11 @@ pub fn run() {
             read_all,
             poll,
             run_action,
+            inspect_extension,
+            preview_extension,
             app_target,
-            open_external
+            open_external,
+            open_package_resource
         ])
         .on_page_load(|webview, payload| {
             if payload.event() == PageLoadEvent::Finished {

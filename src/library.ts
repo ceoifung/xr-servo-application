@@ -1,4 +1,5 @@
-import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { decodePackage, downloadPackage, type ExtensionPackage } from "./extension-package";
+import type { ExtensionProject } from "./extension-project";
 import { api } from "./api";
 import type { Catalog, CatalogEntry, ExtensionInfo } from "./types";
 
@@ -56,10 +57,7 @@ export interface UserSubscription {
   entries: CatalogEntry[];
 }
 
-export interface SavedPackage {
-  source: string;
-  cover: string;
-}
+export interface SavedPackage extends ExtensionPackage { cover: string; }
 
 interface LibraryState {
   official: CatalogEntry[];
@@ -88,15 +86,24 @@ function requestToPromise<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
-async function readKv<T>(key: string, fallback: T): Promise<T> {
+export async function readKv<T>(key: string, fallback: T): Promise<T> {
   const db = await openDb();
   const value = await requestToPromise(db.transaction("kv").objectStore("kv").get(key));
   return (value as T | undefined) ?? fallback;
 }
 
-async function writeKv(key: string, value: unknown): Promise<void> {
-  const db = await openDb();
-  await requestToPromise(db.transaction("kv", "readwrite").objectStore("kv").put(value, key));
+export async function writeKv(key: string, value: unknown): Promise<void> {
+  await writeStore("kv",key,value);
+}
+
+async function writeStore(store: string,key: string,value: unknown): Promise<void> {
+  const db=await openDb();
+  await new Promise<void>((resolve,reject)=>{
+    const tx=db.transaction(store,"readwrite");
+    tx.oncomplete=()=>{db.close();resolve();};
+    tx.onerror=tx.onabort=()=>{db.close();reject(tx.error || new Error("本地存储未完成"));};
+    tx.objectStore(store).put(value,key);
+  });
 }
 
 export async function loadLibrary(): Promise<LibraryState> {
@@ -133,8 +140,7 @@ export async function readPackage(url: string): Promise<SavedPackage | null> {
 }
 
 export async function savePackage(url: string, file: SavedPackage): Promise<void> {
-  const db = await openDb();
-  await requestToPromise(db.transaction("packages", "readwrite").objectStore("packages").put(file, url));
+  await writeStore("packages",url,file);
 }
 
 export async function deletePackages(urls: string[]): Promise<void> {
@@ -173,7 +179,7 @@ async function fetchDataUrl(url: string): Promise<string> {
 
 async function cacheEntry(entry: CatalogEntry, source: string): Promise<string> {
   const cover = entry.cover.startsWith("data:") ? entry.cover : await fetchDataUrl(entry.cover);
-  await savePackage(entry.url, { source, cover });
+  await savePackage(entry.url, { source, cover, assets:{} });
   return cover;
 }
 
@@ -224,7 +230,7 @@ export async function listSubscription(url: string): Promise<SubscriptionListing
     };
   }
   if (!text.includes("getInfo")) throw new Error("这不是一个订阅地址。");
-  const info = await api.installExtension(text, url);
+  const info = await api.inspectExtension(text);
   return {
     script: text,
     entries: [{
@@ -233,7 +239,7 @@ export async function listSubscription(url: string): Promise<SubscriptionListing
       version: info.version || "",
       description: info.description || "自己订阅的型号",
       url,
-      cover: info.cover || "",
+      cover: resolveAgainst(url, info.cover || ""),
       capabilities: [],
     }],
   };
@@ -259,14 +265,14 @@ export async function downloadSubscription(url: string, onProgress?: (progress: 
   }
   if (!text.includes("getInfo")) throw new Error("这不是一个订阅地址。");
   onProgress?.({ done: 0, total: 1, name: "扩展" });
-  const info = await api.installExtension(text, url);
+  const info = await api.inspectExtension(text);
   const entry: CatalogEntry = {
     id: info.id || url,
     name: info.name || "自定义型号",
     version: info.version || "",
     description: info.description || "自己订阅的型号",
     url,
-    cover: info.cover || "",
+    cover: resolveAgainst(url, info.cover || ""),
     capabilities: [],
   };
   onProgress?.({ done: 0, total: 1, name: entry.name });
@@ -303,12 +309,6 @@ function dataUrlToBytes(dataUrl: string) {
   return bytes;
 }
 
-function findPacked(files: Record<string, Uint8Array>, names: string[]) {
-  const wanted = new Set(names);
-  const key = Object.keys(files).find((item) => wanted.has(item.replace(/\\/g, "/").split("/").pop()?.toLowerCase() || ""));
-  return key ? files[key] : undefined;
-}
-
 function entryFromInfo(info: ExtensionInfo, url: string, cover: string): CatalogEntry {
   const capabilities = info.registers.map((item) => ROLE_LABEL[item.role]).filter((item, index, list): item is string => Boolean(item) && list.indexOf(item) === index);
   if (info.operations.setCenter) capabilities.push("中值");
@@ -324,50 +324,33 @@ function entryFromInfo(info: ExtensionInfo, url: string, cover: string): Catalog
 }
 
 export async function importLocalPackage(file: File): Promise<CatalogEntry> {
-  const lower = file.name.toLowerCase();
-  let source = "";
-  let cover = "";
-  if (lower.endsWith(".js")) {
-    source = await file.text();
-  } else {
-    let packed: Record<string, Uint8Array>;
-    try {
-      packed = unzipSync(new Uint8Array(await file.arrayBuffer()));
-    } catch {
-      throw new Error("这个扩展包打不开。请使用 .xrpkg、.zip，或单个 extension.js。");
-    }
-    const script = findPacked(packed, ["extension.js"]);
-    if (!script) throw new Error("扩展包里没有 extension.js。");
-    source = strFromU8(script);
-    const image = findPacked(packed, ["cover.png", "cover.jpg", "cover.jpeg", "cover.webp"]);
-    if (image) {
-      const imageName = Object.keys(packed).find((item) => image === packed[item]) || "";
-      const mime = imageName.endsWith(".png") ? "image/png" : imageName.endsWith(".webp") ? "image/webp" : "image/jpeg";
-      cover = bytesToDataUrl(image, mime);
-    }
-  }
-  if (!source.includes("getInfo")) throw new Error("这不是舵机扩展。包内需要有 getInfo()。");
-  const info = await api.installExtension(source, "local://package");
-  const url = `local://${info.id || file.name.replace(/\.[^.]+$/, "") || "model"}`;
-  await savePackage(url, { source, cover });
-  const entry = entryFromInfo(info, url, "");
-  const local = await readKv<CatalogEntry[]>("local", []);
-  await saveLocal([entry, ...local.filter((item) => item.url !== url)]);
+  const pkg: ExtensionPackage = file.name.toLowerCase().endsWith('.js')
+    ? {source:await file.text(),assets:{}}
+    : decodePackage(new Uint8Array(await file.arrayBuffer()), __APP_VERSION__);
+  const info = await api.inspectExtension(pkg.source);
+  if(pkg.manifest && (info.apiVersion !== pkg.manifest.apiVersion || info.id !== pkg.manifest.id || info.version !== pkg.manifest.version)) throw new Error('脚本信息与扩展包清单不一致');
+  let cover='';
+  const imageName=Object.keys(pkg.assets).find(path=>/^cover\.(png|jpe?g|webp)$/i.test(path.split('/').pop() || ''));
+  if(imageName) cover=bytesToDataUrl(pkg.assets[imageName], imageName.endsWith('.png')?'image/png':imageName.endsWith('.webp')?'image/webp':'image/jpeg');
+  const url=`local://${info.id || file.name.replace(/\.[^.]+$/, '') || 'model'}`;
+  await savePackage(url,{...pkg,cover});
+  const entry=entryFromInfo(info,url,'');
+  const local=await readKv<CatalogEntry[]>('local',[]);
+  await saveLocal([entry,...local.filter(item=>item.url!==url)]);
   return entry;
 }
 
 export async function exportLocalPackage(entry: CatalogEntry): Promise<void> {
-  const saved = await readPackage(entry.url);
-  if (!saved) throw new Error("本地没有这个扩展包。");
-  const files: Record<string, Uint8Array> = { "extension.js": strToU8(saved.source) };
-  if (saved.cover.startsWith("data:")) {
-    const imageName = saved.cover.startsWith("data:image/webp") ? "cover.webp" : saved.cover.startsWith("data:image/jpeg") ? "cover.jpg" : "cover.png";
-    files[imageName] = dataUrlToBytes(saved.cover);
+  const saved=await readPackage(entry.url);
+  if(!saved)throw new Error('本地没有这个扩展包。');
+  const assets={...saved.assets};
+  if(saved.cover.startsWith('data:') && !Object.keys(assets).some(path=>/^cover\./.test(path))) {
+    const name=saved.cover.startsWith('data:image/webp')?'cover.webp':saved.cover.startsWith('data:image/jpeg')?'cover.jpg':'cover.png';
+    assets[name]=dataUrlToBytes(saved.cover);
   }
-  const zipped = zipSync(files);
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([Uint8Array.from(zipped)], { type: "application/octet-stream" }));
-  link.download = `${entry.name || "extension"}.xrpkg`;
-  link.click();
-  URL.revokeObjectURL(link.href);
+  downloadPackage({...saved,assets},entry.name);
 }
+
+export interface EditorDraft { project: ExtensionProject; assets: Record<string, Uint8Array>; updatedAt: string }
+export const readEditorDraft = () => readKv<EditorDraft | null>('extension-editor-draft',null);
+export const saveEditorDraft = (draft: EditorDraft) => writeKv('extension-editor-draft',draft);
