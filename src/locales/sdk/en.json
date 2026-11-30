@@ -129,7 +129,13 @@
     "锁标志": "Lock flag",
     "锁舵时最大输出扭矩": "Maximum torque while locked",
     "顺时针不灵敏区": "Clockwise deadband",
-    "预留地址": "Reserved address"
+    "预留地址": "Reserved address",
+    "使用说明": "User guide",
+    "Arduino示例": "Arduino examples",
+    "STM32示例": "STM32 examples",
+    "树莓派示例": "Raspberry Pi examples",
+    "内存表解析": "Register map",
+    "通讯协议手册": "Protocol manual"
   },
   "models": {
     "xr-3230": {

@@ -36,7 +36,7 @@ function matchesTarget(name: string, target: string) {
 }
 
 export async function fetchAppRelease(target: string): Promise<AppRelease | null> {
-  const response = await fetch(APP_RELEASES, { headers: { Accept: "application/vnd.github+json" } });
+  const response = await fetch(APP_RELEASES, { cache: "no-store", headers: { Accept: "application/vnd.github+json" } });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error("软件版本没有查到。");
   const data = await response.json() as {
@@ -165,7 +165,7 @@ function parseCatalog(text: string): Catalog | null {
 async function fetchDataUrl(url: string): Promise<string> {
   if (!url) return "";
   try {
-    const response = await fetch(url);
+    const response = await fetch(url, { cache: "no-store" });
     if (!response.ok) return "";
     const blob = await response.blob();
     return await new Promise((resolve) => {

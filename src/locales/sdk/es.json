@@ -129,7 +129,13 @@
     "锁标志": "Indicador de bloqueo",
     "锁舵时最大输出扭矩": "Par máximo con el servo bloqueado",
     "顺时针不灵敏区": "Zona muerta horaria",
-    "预留地址": "Dirección reservada"
+    "预留地址": "Dirección reservada",
+    "使用说明": "Guía de uso",
+    "Arduino示例": "Ejemplos para Arduino",
+    "STM32示例": "Ejemplos para STM32",
+    "树莓派示例": "Ejemplos para Raspberry Pi",
+    "内存表解析": "Mapa de registros",
+    "通讯协议手册": "Manual de protocolo"
   },
   "models": {
     "xr-3230": {

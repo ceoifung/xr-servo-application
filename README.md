@@ -1,4 +1,4 @@
-# 小R舵机
+# 小R总线舵机调试终端
 
 桌面程序负责连接、扫描、控制、参数表和曲线。舵机型号来自官方扩展仓库 [servo_sdk](https://github.com/ceoifung/servo_sdk)。
 

@@ -8,12 +8,12 @@ function desktopApp() {
 async function inApp<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (desktopApp()) return invoke<T>(command, args);
   if (command === "fetch_catalog" && typeof args?.url === "string") {
-    const response = await fetch(args.url);
+    const response = await fetch(args.url, { cache: "no-store" });
     if (!response.ok) throw new Error(`目录请求失败：HTTP ${response.status}`);
     return response.json() as Promise<T>;
   }
   if (command === "load_extension" && typeof args?.url === "string") {
-    const response = await fetch(args.url);
+    const response = await fetch(args.url, { cache: "no-store" });
     if (!response.ok) throw new Error(`扩展请求失败：HTTP ${response.status}`);
     return await installSource(await response.text(), args.url) as T;
   }
@@ -80,7 +80,7 @@ async function installSource(source: string, url: string): Promise<ExtensionInfo
 export const api = {
   fetchCatalog: (url: string) => inApp<Catalog>("fetch_catalog", { url }),
   fetchText: async (url: string) => {
-    const response = await fetch(url);
+    const response = await fetch(url, { cache: "no-store" });
     if (!response.ok) throw new Error(`订阅请求失败：HTTP ${response.status}`);
     return response.text();
   },

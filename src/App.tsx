@@ -45,17 +45,7 @@ function hostedByOfficial(entries: CatalogEntry[]) {
   });
 }
 
-function TaskLine({ task }: { task: { label: string; done: number; total: number } | null }) {
-  if (!task?.label.startsWith("正在查看")) return null;
-  return (
-    <div className="task" role="status">
-      <p>{t(task.label)}</p>
-    </div>
-  );
-}
-
 function DownloadDialog({ task }: { task: { label: string; done: number; total: number } }) {
-  if (task.label.startsWith("正在查看")) return null;
   const ratio = task.total > 0 ? Math.min(100, Math.round((task.done / task.total) * 100)) : 0;
   const title = task.label.startsWith("正在读取扩展") ? t("正在读取") : t("正在下载");
   return (
@@ -176,54 +166,52 @@ export function App() {
     return changes;
   }
 
-  async function checkUpdates(announce: boolean) {
-    await run(async () => {
-      if (announce) setTask({ label: "正在查看有没有新版本。", done: 0, total: 0 });
+  async function checkAppUpdates(announce: boolean) {
+    const work = async () => {
+      if (announce) showToast("正在查看有没有新版本。", "neutral");
+      try {
+        const nextApp = await fetchAppRelease(await api.appTarget());
+        setAppUpdate(nextApp);
+        if (!announce) return;
+        showToast(nextApp ? `软件可以更新到 ${nextApp.version}。` : "已经是最新。", nextApp ? "neutral" : "ok");
+      } catch {
+        if (announce) showToast("软件版本没有查到。检查网络后再试。");
+      }
+    };
+    if (announce) await run(work);
+    else await work();
+  }
+
+  async function checkExtensionUpdates(announce: boolean) {
+    const work = async () => {
+      if (announce) showToast("正在查看有没有新版本。", "neutral");
       const saved = await loadLibrary();
       let officialDiff: UpdateChange[] = [];
-      let catalogFailed = false;
       try {
         officialDiff = await changesFor(OFFICIAL_CATALOG, saved.official);
       } catch (error) {
-        catalogFailed = true;
         if (announce) showToast(explain(error));
+        return;
       }
       const nextUser: Record<string, UpdateChange[]> = {};
       let failed = false;
-      if (!catalogFailed) {
-        for (const subscription of saved.users) {
-          try {
-            nextUser[subscription.url] = await changesFor(subscription.url, subscription.entries);
-          } catch {
-            failed = true;
-            nextUser[subscription.url] = [];
-          }
+      for (const subscription of saved.users) {
+        try {
+          nextUser[subscription.url] = await changesFor(subscription.url, subscription.entries);
+        } catch {
+          failed = true;
+          nextUser[subscription.url] = [];
         }
       }
-      let nextApp: AppRelease | null = null;
-      let appFailed = false;
-      try {
-        nextApp = await fetchAppRelease(await api.appTarget());
-      } catch {
-        appFailed = true;
-      }
-      if (!catalogFailed) {
-        setOfficialUpdates(officialDiff);
-        setUserUpdates(nextUser);
-      }
-      setAppUpdate(nextApp);
-      if (!announce || catalogFailed) {
-        if (announce && appFailed && !catalogFailed) showToast("软件版本没有查到。检查网络后再试。");
-        return;
-      }
+      setOfficialUpdates(officialDiff);
+      setUserUpdates(nextUser);
+      if (!announce) return;
       const count = officialDiff.length + Object.values(nextUser).reduce((sum, item) => sum + item.length, 0);
       if (failed) showToast("有的订阅没有查看成功，仍使用保存在本地的型号。");
-      else if (appFailed && count === 0) showToast("软件版本没有查到。舵机扩展已经是最新。");
-      else if (count === 0 && !nextApp) showToast("已经是最新。", "ok");
-      else if (count > 0 && nextApp) showToast(`软件可以更新到 ${nextApp.version}，舵机扩展也可以更新。`, "neutral");
-      else if (nextApp) showToast(`软件可以更新到 ${nextApp.version}。`, "neutral");
-      else showToast("舵机扩展可以更新。", "neutral");
-    });
+      else showToast(count === 0 ? "已经是最新。" : "舵机扩展可以更新。", count === 0 ? "ok" : "neutral");
+    };
+    if (announce) await run(work);
+    else await work();
   }
 
   async function downloadApp() {
@@ -287,9 +275,9 @@ export function App() {
             showToast(explain(error));
           }
         });
-      } else {
-        await checkUpdates(false);
       }
+      void checkExtensionUpdates(false);
+      void checkAppUpdates(false);
     })();
   }, []);
 
@@ -395,7 +383,6 @@ export function App() {
             </button>
           </nav>
           <div className="head-actions">
-            {hasUpdates && <span className="update-flag">{t("扩展有更新")}</span>}
             {appUpdate && <span className="update-flag">{t("软件有更新")}</span>}
             <label className="locale-switch">
               <span className="sr-only">{t("语言")}</span>
@@ -403,10 +390,8 @@ export function App() {
                 {locales.map((item) => <option key={item} value={item}>{localeNames[item]}</option>)}
               </select>
             </label>
-            <button className="text" disabled={working} onClick={() => void checkUpdates(true)}>{t("检查更新")}</button>
+            <button className={appUpdate ? "primary" : "text"} disabled={working} onClick={() => void (appUpdate ? downloadApp() : checkAppUpdates(true))}>{t(appUpdate ? "立即更新" : "检查更新")}</button>
             <button type="button" className="text repo-mark" aria-label={t("软件源码")} onClick={() => void api.openExternal(APP_REPO)}><GithubMark /></button>
-            {hasUpdates && <button className="primary" disabled={working} onClick={() => void applyAllUpdates()}>{t("更新扩展")}</button>}
-            {appUpdate && <button className="primary" disabled={working} onClick={() => void downloadApp()}>{t("下载软件")}</button>}
           </div>
         </header>
       )}
@@ -417,8 +402,7 @@ export function App() {
           <Workbench info={active.info} onBack={() => setActive(null)} onMessage={showToast} />
         ) : page === "subscribe" ? (
           <div className="stage subscription-stage">
-            <div className="library-head subscription-heading"><div><h1>{t("订阅与扩展")}</h1><p>{t("管理型号来源与本地扩展包")}</p></div><div className="row"><button type="button" className="secondary" onClick={()=>setEditor({project:newProject(),assets:{},updatedAt:""})}>{t("新建扩展")}</button><button type="button" className="primary" onClick={()=>void readEditorDraft().then(setEditor).catch(e=>showToast(explain(e)))}>{t("编写扩展")}</button></div></div>
-            <TaskLine task={task} />
+            <div className="library-head subscription-heading"><div><h1>{t("订阅与扩展")}</h1><p>{t("管理型号来源与本地扩展包")}</p></div><div className="row"><button type="button" className="secondary" onClick={()=>setEditor({project:newProject(),assets:{},updatedAt:""})}>{t("新建扩展")}</button><button type="button" className="secondary" disabled={working} onClick={() => void checkExtensionUpdates(true)}>{t("检查更新")}</button>{hasUpdates && <button type="button" className="primary" disabled={working} onClick={() => void applyAllUpdates()}>{t("更新扩展")}</button>}<button type="button" className="primary" onClick={()=>void readEditorDraft().then(setEditor).catch(e=>showToast(explain(e)))}>{t("编写扩展")}</button></div></div>
             <section className="panel">
               <div className="panel-head">
                 <h2>{t("官方订阅")}</h2>
@@ -488,7 +472,6 @@ export function App() {
         ) : (
           <div className="stage">
             <div className="library-head"><div><h1>{t("舵机型号")}</h1><p>{t("选择型号进入调试工作台")}<span className="library-count">{shelf.length} {t("个型号")}</span></p></div><input type="search" aria-label={t("搜索舵机型号")} placeholder={t("搜索型号或功能")} value={modelQuery} onChange={(event) => setModelQuery(event.target.value)} /></div>
-            <TaskLine task={task} />
             {shelf.length === 0 ? (
               <div className="empty">
                 <strong>{t("还没有型号")}</strong>
@@ -1194,7 +1177,7 @@ function resourceDetails(url: string) {
     const extension = filename.match(/\.([a-z0-9]+)$/i)?.[1].toLowerCase() || "";
     const download = ["zip", "7z", "rar", "gz", "tar", "xrpkg"].includes(extension);
     const kind = download ? `${extension.toUpperCase()} 压缩包` : extension === "pdf" ? "PDF 文档" : extension && extension !== "html" ? `${extension.toUpperCase()} 文件` : "在线资源";
-    return { filename, kind, download };
+    return { filename: extension ? filename : parsed.hostname, kind, download };
   } catch {
     return { filename: url, kind: "在线资源", download: false };
   }

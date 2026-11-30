@@ -4,10 +4,10 @@ globalThis.Extension = class Extension {
       id: "xr-d029",
       name: "XR-D029",
       description: "飞特总线舵机。参数可读写，监控有位置、速度、负载、电压和温度。",
-      version: "1.0.0",
+      version: "1.0.2",
       cover: "cover.png",
       baudrates: [500000, 250000, 128000, 115200, 76800, 57600, 38400],
-      defaultBaud: 115200,
+      defaultBaud: 500000,
       scan: { from: 0, to: 253 },
       broadcastId: 254,
       protocol: { family: "v1", txHeader: [255, 255], rxHeader: [255, 255], endian: "big" },
@@ -36,6 +36,12 @@ globalThis.Extension = class Extension {
         { id: "setBaud", group: "config", label: "修改波特率", input: "baud" }
       ],
       resources: [
+        { name: "使用说明", url: "https://xiaorgeek.yuque.com/mrht1w/nzrivm/fc1mdisogqae7rq2" },
+        { name: "Arduino示例", url: "https://xiaorgeek.yuque.com/mrht1w/nzrivm/ex9oe8lcgnfz8bl4" },
+        { name: "STM32示例", url: "https://xiaorgeek.yuque.com/mrht1w/nzrivm/kgdsxx5rufadgi8s" },
+        { name: "树莓派示例", url: "https://xiaorgeek.yuque.com/mrht1w/nzrivm/ba0ysdlo5lvl6xfk" },
+        { name: "通讯协议手册", url: "https://xiaorgeek.yuque.com/mrht1w/nzrivm/amkcgrdaxs2gn298" },
+        { name: "内存表解析", url: "https://xiaorgeek.yuque.com/mrht1w/nzrivm/osma4xd5gaaoac9p" },
         { name: "Arduino SDK", url: "https://ceoifung.github.io/servo_sdk/scservo/Servo_Arduino-main.zip" },
         { name: "Python SDK", url: "https://ceoifung.github.io/servo_sdk/scservo/Servo_Python-main.zip" }
       ],

@@ -190,7 +190,7 @@ export function useI18n() {
 export async function refreshGlossary(next: Locale = currentLocale()) {
   if (next === "zh") return;
   try {
-    const response = await fetch(OFFICIAL_CATALOG.replace(/catalog\.json(\?.*)?$/, `locales/${next}.json`));
+    const response = await fetch(OFFICIAL_CATALOG.replace(/catalog\.json(\?.*)?$/, `locales/${next}.json`), { cache: "no-store" });
     if (!response.ok) return;
     const data = await response.json() as Glossary;
     if (!data?.strings) return;
