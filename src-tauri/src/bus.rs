@@ -143,6 +143,19 @@ pub fn disconnect(session: &mut Session) {
     session.port_name = None;
 }
 
+pub fn set_port_baud(session: &mut Session, baud: u32) -> Result<(), String> {
+    if baud == 0 {
+        return Err("波特率无效".into());
+    }
+    let port = session.port.as_mut().ok_or("请先连接串口")?;
+    port.set_baud_rate(baud)
+        .map_err(|err| format!("切换波特率失败：{err}"))?;
+    session.baud = baud;
+    session.rx_buffer.clear();
+    let _ = port.clear(ClearBuffer::All);
+    Ok(())
+}
+
 pub fn ping(session: &mut Session, id: u8) -> Result<bool, String> {
     let info = loaded(session)?;
     if info.protocol.family == "custom" {

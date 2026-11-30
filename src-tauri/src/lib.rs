@@ -55,6 +55,12 @@ async fn disconnect(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn set_port_baud(state: State<'_, AppState>, baud: u32) -> Result<(), String> {
+    let mut session = state.session.lock().map_err(|err| err.to_string())?;
+    bus::set_port_baud(&mut session, baud)
+}
+
+#[tauri::command]
 async fn ping(state: State<'_, AppState>, id: u32) -> Result<bool, String> {
     let mut session = state.session.lock().map_err(|err| err.to_string())?;
     script_bus::ping(&mut session, id)
@@ -186,6 +192,7 @@ pub fn run() {
             list_ports,
             connect,
             disconnect,
+            set_port_baud,
             ping,
             read_register,
             write_register,

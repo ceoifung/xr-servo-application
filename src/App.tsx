@@ -498,7 +498,6 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
   const [baud, setBaud] = useState(info.defaultBaud);
   const [connected, setConnected] = useState(false);
   const [connectionBusy, setConnectionBusy] = useState(false);
-  const [connectionError, setConnectionError] = useState("");
   const [servos, setServos] = useState<number[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
   const [broadcast, setBroadcast] = useState(false);
@@ -526,21 +525,15 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
   const connectionRequest = useRef(false);
   const feedbackVersion = useRef(0);
   const pendingWrites = useRef(new Set<number>());
+  const moveToken = useRef(0);
+  const movePending = useRef<number | null>(null);
+  const moveFlight = useRef(false);
   const targetId = broadcast ? info.broadcastId : selected;
   const canAct = connected && !connectionBusy && targetId !== null;
   const canWrite = canAct && !broadcast && selected !== null;
   const positionValid = positionText.trim() !== "" && Number.isInteger(Number(positionText))
     && Number(positionText) >= info.motion.min && Number(positionText) <= info.motion.max;
   const positionHint = `${info.motion.min} 到 ${info.motion.max} 之间的整数`;
-  const connectionLabel = connectionBusy ? (connected ? "正在断开" : "正在连接")
-    : connected ? "已连接" : connectionError ? "连接失败" : "未连接";
-  const targetLabel = broadcast ? "全部舵机（广播）" : selected === null ? "未选择" : `ID ${selected}`;
-  const targetHint = connectionBusy ? "请等待连接操作完成。"
-    : !connected ? connectionError || (ports.length === 0 ? "未发现串口，接入设备后点击刷新。" : "连接串口后选择设备。")
-    : broadcast ? "指令会发送给总线上的全部舵机，不读取单个设备反馈。"
-    : selected !== null ? "指令仅发送给当前设备。"
-    : scanning ? "正在扫描，点击找到的 ID 选择设备。" : "点击扫描查找设备，或选择所有舵机。";
-
   function clearFeedback() {
     feedbackVersion.current += 1;
     pendingWrites.current.clear();
@@ -552,10 +545,27 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
     setParamReadError("");
   }
 
-  function selectDevice(id: number | null) {
-    if ((id === null && broadcast) || (id !== null && !broadcast && selected === id)) return;
-    setBroadcast(id === null);
+  function stopLiveMove() {
+    moveToken.current += 1;
+    movePending.current = null;
+  }
+
+  function selectDevice(id: number) {
+    if (!broadcast && selected === id) return;
+    stopLiveMove();
+    setBroadcast(false);
     setSelected(id);
+    clearFeedback();
+  }
+
+  function setSendMode(nextBroadcast: boolean) {
+    if (nextBroadcast === broadcast) return;
+    if (!nextBroadcast && selected === null) {
+      onMessage("先在左侧选择一个舵机，再使用单播。");
+      return;
+    }
+    stopLiveMove();
+    setBroadcast(nextBroadcast);
     clearFeedback();
   }
 
@@ -564,12 +574,60 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
     setPositionText(String(value));
   }
 
+  const liveMove = {
+    connected,
+    targetId,
+    speed,
+    accel,
+    nextBaud,
+    newId,
+  };
+  const liveMoveRef = useRef(liveMove);
+  liveMoveRef.current = liveMove;
+
+  function dispatchPosition(value: number) {
+    const current = liveMoveRef.current;
+    if (!current.connected || current.targetId === null || connectionRequest.current) return;
+    movePending.current = value;
+    if (moveFlight.current) return;
+    moveFlight.current = true;
+    const token = moveToken.current;
+    void (async () => {
+      try {
+        while (token === moveToken.current && movePending.current !== null) {
+          const position = movePending.current;
+          movePending.current = null;
+          const snap = liveMoveRef.current;
+          if (!snap.connected || snap.targetId === null) break;
+          try {
+            await api.runAction({
+              id: snap.targetId,
+              action: "move",
+              position,
+              speed: snap.speed,
+              accel: snap.accel,
+              baud: snap.nextBaud,
+              newId: snap.newId,
+            });
+          } catch (error) {
+            movePending.current = null;
+            if (token === moveToken.current) onMessage(explain(error));
+            break;
+          }
+        }
+      } finally {
+        moveFlight.current = false;
+        if (token === moveToken.current && movePending.current !== null) dispatchPosition(movePending.current);
+      }
+    })();
+  }
+
   useEffect(() => {
     void api.listPorts().then((items) => {
       setPorts(items);
       setPort(items[0] || "");
     }).catch((error) => onMessage(explain(error)));
-    return () => { scanFlag.current += 1; feedbackVersion.current += 1; void api.disconnect(); };
+    return () => { scanFlag.current += 1; feedbackVersion.current += 1; moveToken.current += 1; void api.disconnect(); };
   }, [info.id]);
 
   useEffect(() => {
@@ -651,9 +709,12 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
     setServos([]);
     setSelected(null);
     setBroadcast(false);
+    stopLiveMove();
     clearFeedback();
     const found: number[] = [];
     for (let id = info.scan.from; id <= info.scan.to; id += 1) {
+      // 253 是查询用的超级 ID，总线上的舵机会应答，但它不是一台设备。
+      if (id === info.broadcastId || id === 253) continue;
       if (scanFlag.current !== token) return;
       try {
         const responds = await api.ping(id);
@@ -741,17 +802,6 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
           <BackButton disabled={connectionBusy} onClick={onBack} />
         </div>
         <h1>{info.name}</h1>
-        <div className="trailing">
-          <Select label="端口" value={port} options={ports.length ? ports.map((item) => ({ value: item, label: item })) : [{ value: "", label: "未发现串口" }]}
-            onChange={(value) => { setPort(value); setConnectionError(""); }} disabled={connected || connectionBusy || ports.length === 0} />
-          <Select label="端口波特率" value={baud} options={info.baudrates.map((item) => ({ value: item, label: String(item) }))}
-            onChange={(value) => { setBaud(Number(value)); setConnectionError(""); }} disabled={connected || connectionBusy} />
-          <button type="button" className="text" disabled={connected || connectionBusy} onClick={() => void api.listPorts().then((items) => { setPorts(items); setPort((current) => items.includes(current) ? current : items[0] || ""); setConnectionError(""); }).catch((error) => onMessage(explain(error)))}>刷新</button>
-          <button type="button" className="text" disabled={!connected || scanning || connectionBusy} onClick={() => void scan()}>{scanning ? "正在扫描" : "扫描"}</button>
-          {scanning && <button type="button" className="text" onClick={() => { scanFlag.current += 1; setScanning(false); }}>停止</button>}
-          <button type="button" className={connected ? "text danger" : "primary"} disabled={connectionBusy || (!connected && !port)} onClick={() => void toggleConnect()}>{connectionBusy ? (connected ? "断开中…" : "连接中…") : connected ? "断开" : "连接"}</button>
-          <span className="connection-status" role="status"><i className={connected ? "live-dot" : "live-dot off"} aria-hidden="true" />{connectionLabel}</span>
-        </div>
       </header>
       <div className="bench-body">
         <div className="tabs seg" role="tablist">
@@ -760,22 +810,30 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
           <button type="button" role="tab" aria-selected={tab === "docs"} className={tab === "docs" ? "tab on" : "tab"} onClick={() => setTab("docs")}>资料</button>
         </div>
         <aside className="id-col">
-          <p className="side-label">设备</p>
-          <ul className="source">
-            <li><button type="button" className={broadcast ? "on" : ""} disabled={!connected || connectionBusy} aria-pressed={broadcast} onClick={() => selectDevice(null)}>所有舵机（广播）</button></li>
-            {servos.map((id) => (
-              <li key={id}>
-                <button type="button" className={!broadcast && selected === id ? "on" : ""} disabled={!connected || connectionBusy} aria-pressed={!broadcast && selected === id} onClick={() => selectDevice(id)}>ID {id}</button>
-              </li>
-            ))}
-          </ul>
-          {servos.length === 0 && <div className="empty-inline">{!connected ? "连接后点扫描，找到的 ID 会列在这里。" : scanning ? "正在查找舵机…" : scanAttempted ? "未找到舵机。检查供电和波特率后重新扫描。" : "点击扫描查找舵机，也可以直接选择广播。"}</div>}
+          <h2>设备</h2>
+          <div className="side-connect">
+            <Select className="side-select" label="端口" value={port} options={ports.length ? ports.map((item) => ({ value: item, label: item })) : [{ value: "", label: "未发现串口" }]}
+              onChange={setPort} disabled={connected || connectionBusy || ports.length === 0} />
+            <Select className="side-select" label="端口波特率" value={baud} options={info.baudrates.map((item) => ({ value: item, label: String(item) }))}
+              onChange={(value) => void changePortBaud(Number(value))} disabled={connectionBusy} />
+            <div className="side-actions">
+              <button type="button" className="secondary" disabled={connected || connectionBusy} onClick={() => void api.listPorts().then((items) => { setPorts(items); setPort((current) => items.includes(current) ? current : items[0] || ""); }).catch((error) => onMessage(explain(error)))}>刷新</button>
+              <button type="button" className={connected ? "danger" : "primary"} disabled={connectionBusy || (!connected && !port)} onClick={() => void toggleConnect()}>{connectionBusy ? (connected ? "断开中…" : "连接中…") : connected ? "断开" : "连接"}</button>
+            </div>
+            <button type="button" className="secondary side-scan" disabled={connectionBusy || (!connected && !scanning)} onClick={() => { if (scanning) { scanFlag.current += 1; setScanning(false); } else void scan(); }}>{scanning ? "停止" : "扫描"}</button>
+          </div>
+          <div className="side-list">
+            <ul className="source">
+              {servos.map((id) => (
+                <li key={id}>
+                  <button type="button" className={!broadcast && selected === id ? "on" : ""} disabled={!connected || connectionBusy} aria-pressed={!broadcast && selected === id} onClick={() => selectDevice(id)}>ID {id}</button>
+                </li>
+              ))}
+            </ul>
+            {servos.length === 0 && <div className="empty-inline">{!connected ? "连接后点扫描，找到的 ID 会列在这里。" : scanning ? "正在查找舵机…" : scanAttempted ? "未找到舵机。检查供电和波特率后重新扫描。" : "点击扫描查找舵机。"}</div>}
+          </div>
         </aside>
         <div className="work-main">
-          {tab !== "docs" && <div className={broadcast ? "bench-context broadcast" : "bench-context"} role="status">
-            <strong>控制对象：{targetLabel}</strong>
-            <span>{targetHint}</span>
-          </div>}
           {tab === "control" && (
             <div className="pane-run">
               <div className="pane-upper">
@@ -811,13 +869,27 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
               )}
               <section className={reads.length > 0 ? "lower" : "lower solo"}>
                 <div className="form">
+                  <div className="inspector-head"><h2>操作</h2></div>
+                  <div className="field">
+                    <label id="send-mode-label">对象</label>
+                    <div className="ctl">
+                      <div className="mode-switch" role="group" aria-labelledby="send-mode-label">
+                        <button type="button" className={broadcast ? "" : "on"} aria-pressed={!broadcast} disabled={!connected || connectionBusy} onClick={() => setSendMode(false)}>单播</button>
+                        <button type="button" className={broadcast ? "on" : ""} aria-pressed={broadcast} disabled={!connected || connectionBusy} onClick={() => setSendMode(true)}>广播</button>
+                      </div>
+                    </div>
+                  </div>
                   {info.operations.move && (
                     <div className="field">
                       <label htmlFor="move-position-value">位置</label>
                       <div className="ctl slide">
                         <input aria-label="目标位置滑块" className="slider" type="range" min={info.motion.min} max={info.motion.max} step={1} value={position}
                           style={{ "--range-progress": `${(position - info.motion.min) / (info.motion.max - info.motion.min || 1) * 100}%` } as CSSProperties}
-                          onChange={(event) => setTargetPosition(Number(event.target.value))} />
+                          onChange={(event) => {
+                            const value = Number(event.target.value);
+                            setTargetPosition(value);
+                            dispatchPosition(value);
+                          }} />
                         <input id="move-position-value" className="position-input" aria-label="目标位置数值" type="number" min={info.motion.min} max={info.motion.max} step={1}
                           aria-invalid={!positionValid} aria-describedby="position-hint" value={positionText}
                           onChange={(event) => {
@@ -825,22 +897,23 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                             setPositionText(text);
                             const value = Number(text);
                             if (text.trim() !== "" && Number.isInteger(value) && value >= info.motion.min && value <= info.motion.max) setPosition(value);
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" && positionValid) dispatchPosition(Number(positionText));
                           }} />
-                        <button type="button" className="secondary" onClick={() => setTargetPosition(info.motion.center)}>填入中位</button>
+                        <button type="button" className="secondary" onClick={() => { setTargetPosition(info.motion.center); dispatchPosition(info.motion.center); }}>填入中位</button>
                       </div>
                       <p id="position-hint" className={positionValid ? "field-help" : "field-help bad"}>{positionValid ? `范围：${positionHint}` : `请输入 ${positionHint}`}</p>
                     </div>
                   )}
-                  {moveFields.includes("speed") && (
+                  {(moveFields.includes("speed") || moveFields.some((field) => field === "accel" || field === "time")) && (
                     <div className="field">
-                      <label htmlFor="move-speed">速度</label>
-                      <div className="ctl"><input id="move-speed" className="num" value={speed} inputMode="numeric" onChange={(event) => setSpeed(Number(event.target.value))} /></div>
-                    </div>
-                  )}
-                  {moveFields.some((field) => field === "accel" || field === "time") && (
-                    <div className="field">
-                      <label htmlFor="move-accel">{moveFields.includes("time") ? "时间" : "加速度"}</label>
-                      <div className="ctl"><input id="move-accel" className="num" value={accel} inputMode="numeric" onChange={(event) => setAccel(Number(event.target.value))} /></div>
+                      <label htmlFor={moveFields.includes("speed") ? "move-speed" : "move-accel"}>{moveFields.includes("speed") ? "速度" : (moveFields.includes("time") ? "时间" : "加速度")}</label>
+                      <div className="ctl inline">
+                        {moveFields.includes("speed") && <input id="move-speed" className="num" value={speed} inputMode="numeric" onChange={(event) => setSpeed(Number(event.target.value))} />}
+                        {moveFields.includes("speed") && moveFields.some((field) => field === "accel" || field === "time") && <label className="inline-label" htmlFor="move-accel">{moveFields.includes("time") ? "时间" : "加速度"}</label>}
+                        {moveFields.some((field) => field === "accel" || field === "time") && <input id="move-accel" className="num" value={accel} inputMode="numeric" onChange={(event) => setAccel(Number(event.target.value))} />}
+                      </div>
                     </div>
                   )}
                   {(info.operations.move || motionButtons.length > 0) && (
@@ -992,15 +1065,31 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
     </div>
   );
 
+  async function changePortBaud(value: number) {
+    if (!Number.isInteger(value) || value === baud) return;
+    const previous = baud;
+    setBaud(value);
+    if (!connected || connectionRequest.current) return;
+    scanFlag.current += 1;
+    setScanning(false);
+    stopLiveMove();
+    try {
+      await api.setPortBaud(value);
+    } catch (error) {
+      setBaud(previous);
+      onMessage(explain(error));
+    }
+  }
+
   async function toggleConnect() {
     if (connectionRequest.current || (!connected && !port)) return;
     connectionRequest.current = true;
     setConnectionBusy(true);
-    setConnectionError("");
     try {
       if (connected) {
         scanFlag.current += 1;
         setScanning(false);
+        stopLiveMove();
         await api.disconnect();
         setConnected(false);
         setServos([]);
@@ -1014,9 +1103,7 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
         onMessage(`已连接 ${port}`);
       }
     } catch (error) {
-      const message = explain(error);
-      setConnectionError(message);
-      onMessage(message);
+      onMessage(explain(error));
     } finally {
       connectionRequest.current = false;
       setConnectionBusy(false);

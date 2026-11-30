@@ -91,6 +91,7 @@ export const api = {
   listPorts: () => inApp<string[]>("list_ports"),
   connect: (port: string, baud: number) => inApp<void>("connect", { port, baud }),
   disconnect: () => inApp<void>("disconnect"),
+  setPortBaud: (baud: number) => inApp<void>("set_port_baud", { baud }),
   ping: (id: number) => inApp<boolean>("ping", { id }),
   readAll: (id: number) => inApp<RegisterValue[]>("read_all", { id }),
   writeRegister: (id: number, address: number, value: number) =>
