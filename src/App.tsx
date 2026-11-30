@@ -1,3 +1,4 @@
+import { localeNames, locales, modelText, t, useI18n } from "./i18n";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { api, resolvePackageResources } from "./api";
 import { Select } from "./Select";
@@ -6,7 +7,7 @@ import { newProject } from "./extension-project";
 import { readEditorDraft, type EditorDraft } from "./library";
 import { WindowChrome } from "./WindowChrome";
 import { BackButton } from "./BackButton";
-import { OFFICIAL_CATALOG, deletePackages, diffCatalog, downloadSubscription, exportLocalPackage, fetchAppRelease, importLocalPackage, listSubscription, loadLibrary, readPackage, saveLocal, saveOfficial, savePackage, saveUsers, withLocalCovers, type AppRelease, type DownloadProgress, type UpdateChange, type UserSubscription } from "./library";
+import { APP_REPO, OFFICIAL_CATALOG, SERVO_SDK_REPO, deletePackages, diffCatalog, downloadSubscription, exportLocalPackage, fetchAppRelease, importLocalPackage, listSubscription, loadLibrary, readPackage, saveLocal, saveOfficial, savePackage, saveUsers, withLocalCovers, type AppRelease, type DownloadProgress, type UpdateChange, type UserSubscription } from "./library";
 import type { CatalogEntry, ExtensionInfo, RegisterValue, Sample } from "./types";
 
 type Page = "shelf" | "subscribe";
@@ -14,14 +15,23 @@ type HistoryPoint = { time: number; value: number };
 type TelemetryHistory = Record<number, HistoryPoint[]>;
 type WriteStatus = { tone: "pending" | "ok" | "bad"; text: string };
 
+function GithubMark() {
+  return <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.68 7.68 0 0 1 8 4.77c.68.003 1.36.092 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" /></svg>;
+}
+
 function summarize(changes: UpdateChange[]) {
-  const text = changes.map((item) => item.kind === "added" ? `新增 ${item.name}` : item.kind === "removed" ? `移除 ${item.name}` : `${item.name} ${item.detail}`).join("、");
-  return text.length > 72 ? `${changes.length} 项变化` : text;
+  const text = changes.map((item) => {
+    if (item.kind === "added") return t("新增 {name}", { name: item.name });
+    if (item.kind === "removed") return t("移除 {name}", { name: item.name });
+    const match = item.detail.match(/^(.+) → (.+)$/);
+    return match ? `${item.name} ${t("{from} → {to}", { from: t(match[1]), to: t(match[2]) })}` : `${item.name} ${t(item.detail)}`;
+  }).join(t("、"));
+  return text.length > 72 ? t("{count} 项变化", { count: changes.length }) : text;
 }
 
 function savedText(entries: CatalogEntry[]) {
   if (entries.length === 1) return entries[0].version ? `${entries[0].name} ${entries[0].version}` : entries[0].name;
-  return `${entries.length} 个型号`;
+  return t("{count} 个型号", { count: entries.length });
 }
 
 function hostedByOfficial(entries: CatalogEntry[]) {
@@ -39,7 +49,7 @@ function TaskLine({ task }: { task: { label: string; done: number; total: number
   if (!task?.label.startsWith("正在查看")) return null;
   return (
     <div className="task" role="status">
-      <p>{task.label}</p>
+      <p>{t(task.label)}</p>
     </div>
   );
 }
@@ -47,12 +57,12 @@ function TaskLine({ task }: { task: { label: string; done: number; total: number
 function DownloadDialog({ task }: { task: { label: string; done: number; total: number } }) {
   if (task.label.startsWith("正在查看")) return null;
   const ratio = task.total > 0 ? Math.min(100, Math.round((task.done / task.total) * 100)) : 0;
-  const title = task.label.startsWith("正在读取扩展") ? "正在读取" : "正在下载";
+  const title = task.label.startsWith("正在读取扩展") ? t("正在读取") : t("正在下载");
   return (
     <div className="scrim">
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="progress-title">
         <h2 id="progress-title">{title}</h2>
-        <p>{task.label.replace(/。$/, "")}</p>
+        <p>{t(task.label)}</p>
         {task.total > 0 && <div className="meter" aria-hidden="true"><span style={{ width: `${task.done === 0 ? 8 : ratio}%` }} /></div>}
       </div>
     </div>
@@ -60,6 +70,7 @@ function DownloadDialog({ task }: { task: { label: string; done: number; total: 
 }
 
 export function App() {
+  const { locale, setLocale } = useI18n();
   const [editor, setEditor] = useState<EditorDraft | null | undefined>(undefined);
   const [page, setPage] = useState<Page>("shelf");
   const [official, setOfficial] = useState<CatalogEntry[]>([]);
@@ -82,6 +93,10 @@ export function App() {
   function showToast(text: string, tone?: "ok" | "bad" | "neutral") {
     setToast({ id: ++toastSeq.current, text, tone: tone ?? (text.startsWith("已") ? "ok" : "bad") });
   }
+
+  useEffect(() => {
+    document.title = t("小R总线舵机调试终端");
+  }, [locale]);
 
   useEffect(() => {
     if (!toast) return;
@@ -364,28 +379,34 @@ export function App() {
     [...remote, ...local.filter((entry) => !remote.some((model) => model.url === entry.url))],
     covers,
   );
-  const shownModels = shelf.filter((entry) => `${entry.name} ${entry.description} ${entry.capabilities.join(" ")}`.toLowerCase().includes(modelQuery.trim().toLowerCase()));
+  const shownModels = shelf.filter((entry) => [entry.name, entry.description, modelText(entry.id, entry.description), ...entry.capabilities, ...entry.capabilities.map((item) => t(item))].join(" ").toLowerCase().includes(modelQuery.trim().toLowerCase()));
 
   return (
     <div className="shell">
       <WindowChrome onError={showToast} />
-      {toast && <div className={`toast ${toast.tone}`} role="status" key={toast.id}>{toast.text}</div>}
+      {toast && <div className={`toast ${toast.tone}`} role="status" key={toast.id}>{t(toast.text)}</div>}
       {task && <DownloadDialog task={task} />}
       {!active && editor === undefined && (
         <header className="topbar">
-          <nav className="tabs" role="radiogroup" aria-label="页面">
-            <button type="button" role="radio" aria-checked={page === "shelf"} className={page === "shelf" ? "tab on" : "tab"} onClick={() => setPage("shelf")}>舵机</button>
+          <nav className="tabs" role="radiogroup" aria-label={t("页面")}>
+            <button type="button" role="radio" aria-checked={page === "shelf"} className={page === "shelf" ? "tab on" : "tab"} onClick={() => setPage("shelf")}>{t("舵机")}</button>
             <button type="button" role="radio" aria-checked={page === "subscribe"} className={page === "subscribe" ? "tab on" : "tab"} onClick={() => setPage("subscribe")}>
-              订阅
-              {hasUpdates && <i className="update-dot" />}
+              {t("订阅")}{hasUpdates && <i className="update-dot" />}
             </button>
           </nav>
           <div className="head-actions">
-            {hasUpdates && <span className="update-flag">扩展有更新</span>}
-            {appUpdate && <span className="update-flag">软件有更新</span>}
-            <button className="text" disabled={working} onClick={() => void checkUpdates(true)}>检查更新</button>
-            {hasUpdates && <button className="primary" disabled={working} onClick={() => void applyAllUpdates()}>更新扩展</button>}
-            {appUpdate && <button className="primary" disabled={working} onClick={() => void downloadApp()}>下载软件</button>}
+            {hasUpdates && <span className="update-flag">{t("扩展有更新")}</span>}
+            {appUpdate && <span className="update-flag">{t("软件有更新")}</span>}
+            <label className="locale-switch">
+              <span className="sr-only">{t("语言")}</span>
+              <select aria-label={t("语言")} value={locale} onChange={(event) => setLocale(event.target.value as typeof locale)}>
+                {locales.map((item) => <option key={item} value={item}>{localeNames[item]}</option>)}
+              </select>
+            </label>
+            <button className="text" disabled={working} onClick={() => void checkUpdates(true)}>{t("检查更新")}</button>
+            <button type="button" className="text repo-mark" aria-label={t("软件源码")} onClick={() => void api.openExternal(APP_REPO)}><GithubMark /></button>
+            {hasUpdates && <button className="primary" disabled={working} onClick={() => void applyAllUpdates()}>{t("更新扩展")}</button>}
+            {appUpdate && <button className="primary" disabled={working} onClick={() => void downloadApp()}>{t("下载软件")}</button>}
           </div>
         </header>
       )}
@@ -396,21 +417,24 @@ export function App() {
           <Workbench info={active.info} onBack={() => setActive(null)} onMessage={showToast} />
         ) : page === "subscribe" ? (
           <div className="stage subscription-stage">
-            <div className="library-head subscription-heading"><div><h1>订阅与扩展</h1><p>管理型号来源与本地扩展包</p></div><div className="row"><button type="button" className="secondary" onClick={()=>setEditor({project:newProject(),assets:{},updatedAt:""})}>新建扩展</button><button type="button" className="primary" onClick={()=>void readEditorDraft().then(setEditor).catch(e=>showToast(explain(e)))}>编写扩展</button></div></div>
+            <div className="library-head subscription-heading"><div><h1>{t("订阅与扩展")}</h1><p>{t("管理型号来源与本地扩展包")}</p></div><div className="row"><button type="button" className="secondary" onClick={()=>setEditor({project:newProject(),assets:{},updatedAt:""})}>{t("新建扩展")}</button><button type="button" className="primary" onClick={()=>void readEditorDraft().then(setEditor).catch(e=>showToast(explain(e)))}>{t("编写扩展")}</button></div></div>
             <TaskLine task={task} />
             <section className="panel">
-              <h2>官方订阅</h2>
+              <div className="panel-head">
+                <h2>{t("官方订阅")}</h2>
+                <button type="button" className="text repo-link" onClick={() => void api.openExternal(SERVO_SDK_REPO)}><GithubMark />{t("贡献驱动")}</button>
+              </div>
               <p className="locked-url">{OFFICIAL_CATALOG}</p>
-              {official.length > 0 && <p className="note">{official.length} 个型号</p>}
-              {officialUpdates.length > 0 && <p className="note warn">有更新：{summarize(officialUpdates)}</p>}
-              {officialUpdates.length > 0 && <div className="row"><button className="primary" disabled={working} onClick={() => void updateOfficial()}>更新</button></div>}
+              {official.length > 0 && <p className="note">{official.length} {t("个型号")}</p>}
+              {officialUpdates.length > 0 && <p className="note warn">{t("有更新：")}{summarize(officialUpdates)}</p>}
+              {officialUpdates.length > 0 && <div className="row"><button className="primary" disabled={working} onClick={() => void updateOfficial()}>{t("更新")}</button></div>}
             </section>
             <section className="panel">
-              <h2>我的订阅</h2>
-              <input aria-label="订阅地址" placeholder="粘贴订阅地址" value={draftUrl} onChange={(event) => setDraftUrl(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void subscribe(); }} />
-              <div className="row"><button className="primary" disabled={working} onClick={() => void subscribe()}>订阅</button></div>
+              <h2>{t("我的订阅")}</h2>
+              <input aria-label={t("订阅地址")} placeholder={t("粘贴订阅地址")} value={draftUrl} onChange={(event) => setDraftUrl(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void subscribe(); }} />
+              <div className="row"><button className="primary" disabled={working} onClick={() => void subscribe()}>{t("订阅")}</button></div>
               <ul className="subs">
-                {users.length === 0 && <li className="empty-inline">还没有自己的订阅。</li>}
+                {users.length === 0 && <li className="empty-inline">{t("还没有自己的订阅。")}</li>}
                 {users.map((item) => {
                   const changes = userUpdates[item.url] || [];
                   return (
@@ -418,11 +442,11 @@ export function App() {
                       <span className="sub-copy">
                         <span>{item.url}</span>
                         <small>{savedText(item.entries)}</small>
-                        {changes.length > 0 && <small className="warn">有更新：{summarize(changes)}</small>}
+                        {changes.length > 0 && <small className="warn">{t("有更新：")}{summarize(changes)}</small>}
                       </span>
                       <span className="sub-actions">
-                        {changes.length > 0 && <button type="button" className="text" disabled={working} onClick={() => void updateUser(item.url)}>更新</button>}
-                        <button type="button" className="text" disabled={working} onClick={() => void unsubscribe(item.url)}>取消订阅</button>
+                        {changes.length > 0 && <button type="button" className="text" disabled={working} onClick={() => void updateUser(item.url)}>{t("更新")}</button>}
+                        <button type="button" className="text" disabled={working} onClick={() => void unsubscribe(item.url)}>{t("取消订阅")}</button>
                       </span>
                     </li>
                   );
@@ -430,9 +454,9 @@ export function App() {
               </ul>
             </section>
             <section className="panel">
-              <h2>本地调试</h2>
+              <h2>{t("本地调试")}</h2>
               <div className="row">
-                <button type="button" className="secondary" disabled={working} onClick={() => packageInput.current?.click()}>导入扩展包</button>
+                <button type="button" className="secondary" disabled={working} onClick={() => packageInput.current?.click()}>{t("导入扩展包")}</button>
                   <input
                     ref={packageInput}
                     hidden
@@ -447,14 +471,14 @@ export function App() {
                   />
               </div>
               <ul className="subs">
-                {local.length === 0 && <li className="empty-inline">还没有本地扩展包。</li>}
+                {local.length === 0 && <li className="empty-inline">{t("还没有本地扩展包。")}</li>}
                 {local.map((item) => (
                   <li key={item.url}>
                     <span>{item.name}</span>
                     <span className="sub-actions">
-                      <button type="button" className="text" onClick={() => void readPackage(item.url).then(saved=>{if(!saved?.project){showToast("这个手写扩展没有项目配置，仍可直接导入使用。", "neutral");return;}setEditor({project:saved.project,assets:saved.assets||{},updatedAt:""});}).catch(e=>showToast(explain(e)))}>编辑</button>
-                      <button type="button" className="text" onClick={() => void exportPackage(item)}>导出</button>
-                      <button type="button" className="text" onClick={() => void removeLocal(item.url)}>移除</button>
+                      <button type="button" className="text" onClick={() => void readPackage(item.url).then(saved=>{if(!saved?.project){showToast("这个手写扩展没有项目配置，仍可直接导入使用。", "neutral");return;}setEditor({project:saved.project,assets:saved.assets||{},updatedAt:""});}).catch(e=>showToast(explain(e)))}>{t("编辑")}</button>
+                      <button type="button" className="text" onClick={() => void exportPackage(item)}>{t("导出")}</button>
+                      <button type="button" className="text" onClick={() => void removeLocal(item.url)}>{t("移除")}</button>
                     </span>
                   </li>
                 ))}
@@ -463,14 +487,14 @@ export function App() {
           </div>
         ) : (
           <div className="stage">
-            <div className="library-head"><div><h1>舵机型号</h1><p>选择型号进入调试工作台<span className="library-count">{shelf.length} 个型号</span></p></div><input type="search" aria-label="搜索舵机型号" placeholder="搜索型号或功能" value={modelQuery} onChange={(event) => setModelQuery(event.target.value)} /></div>
+            <div className="library-head"><div><h1>{t("舵机型号")}</h1><p>{t("选择型号进入调试工作台")}<span className="library-count">{shelf.length} {t("个型号")}</span></p></div><input type="search" aria-label={t("搜索舵机型号")} placeholder={t("搜索型号或功能")} value={modelQuery} onChange={(event) => setModelQuery(event.target.value)} /></div>
             <TaskLine task={task} />
             {shelf.length === 0 ? (
               <div className="empty">
-                <strong>还没有型号</strong>
+                <strong>{t("还没有型号")}</strong>
               </div>
             ) : shownModels.length === 0 ? (
-              <div className="empty"><div><strong>没有匹配的型号</strong><p>试试其他型号名称或功能关键词。</p><button type="button" className="secondary" onClick={() => setModelQuery("")}>清除搜索</button></div></div>
+              <div className="empty"><div><strong>{t("没有匹配的型号")}</strong><p>{t("试试其他型号名称或功能关键词。")}</p><button type="button" className="secondary" onClick={() => setModelQuery("")}>{t("清除搜索")}</button></div></div>
             ) : (
               <div className="grid">
                 {shownModels.map((entry) => (
@@ -478,8 +502,8 @@ export function App() {
                     <span className="cover">{entry.cover ? <img src={entry.cover} alt="" /> : <span className="cover-fallback" />}</span>
                     <span className="body">
                       <h2>{entry.name}</h2>
-                      <p>{entry.description}</p>
-                      <span className="chips">{entry.capabilities.map((item) => <i key={item}>{item}</i>)}</span>
+                      <p>{modelText(entry.id, entry.description)}</p>
+                      <span className="chips">{entry.capabilities.map((item) => <i key={item}>{t(item)}</i>)}</span>
                     </span>
                   </button>
                 ))}
@@ -743,7 +767,7 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
     const byAddress = new Map(rows.map((row) => [row.address, row]));
     const query = paramQuery.trim().toLowerCase();
     return info.registers.filter((register) => (!onlyWritable || register.access === "rw")
-      && (!query || register.name.toLowerCase().includes(query) || String(register.address).includes(query)
+      && (!query || register.name.toLowerCase().includes(query) || t(register.name).toLowerCase().includes(query) || String(register.address).includes(query)
         || `0x${register.address.toString(16)}`.includes(query)))
       .map((register) => ({ register, value: byAddress.get(register.address) }));
   }, [info.registers, rows, paramQuery, onlyWritable]);
@@ -805,22 +829,22 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
       </header>
       <div className="bench-body">
         <div className="tabs seg" role="tablist">
-          <button type="button" role="tab" aria-selected={tab === "control"} className={tab === "control" ? "tab on" : "tab"} onClick={() => setTab("control")}>控制</button>
-          <button type="button" role="tab" aria-selected={tab === "params"} className={tab === "params" ? "tab on" : "tab"} onClick={() => setTab("params")}>参数</button>
-          <button type="button" role="tab" aria-selected={tab === "docs"} className={tab === "docs" ? "tab on" : "tab"} onClick={() => setTab("docs")}>资料</button>
+          <button type="button" role="tab" aria-selected={tab === "control"} className={tab === "control" ? "tab on" : "tab"} onClick={() => setTab("control")}>{t("控制")}</button>
+          <button type="button" role="tab" aria-selected={tab === "params"} className={tab === "params" ? "tab on" : "tab"} onClick={() => setTab("params")}>{t("参数")}</button>
+          <button type="button" role="tab" aria-selected={tab === "docs"} className={tab === "docs" ? "tab on" : "tab"} onClick={() => setTab("docs")}>{t("资料")}</button>
         </div>
         <aside className="id-col">
-          <h2>设备</h2>
+          <h2>{t("设备")}</h2>
           <div className="side-connect">
-            <Select className="side-select" label="端口" value={port} options={ports.length ? ports.map((item) => ({ value: item, label: item })) : [{ value: "", label: "未发现串口" }]}
+            <Select className="side-select" label={t("端口")} value={port} options={ports.length ? ports.map((item) => ({ value: item, label: item })) : [{ value: "", label: t("未发现串口") }]}
               onChange={setPort} disabled={connected || connectionBusy || ports.length === 0} />
-            <Select className="side-select" label="端口波特率" value={baud} options={info.baudrates.map((item) => ({ value: item, label: String(item) }))}
+            <Select className="side-select" label={t("端口波特率")} value={baud} options={info.baudrates.map((item) => ({ value: item, label: String(item) }))}
               onChange={(value) => void changePortBaud(Number(value))} disabled={connectionBusy} />
             <div className="side-actions">
-              <button type="button" className="secondary" disabled={connected || connectionBusy} onClick={() => void api.listPorts().then((items) => { setPorts(items); setPort((current) => items.includes(current) ? current : items[0] || ""); }).catch((error) => onMessage(explain(error)))}>刷新</button>
-              <button type="button" className={connected ? "danger" : "primary"} disabled={connectionBusy || (!connected && !port)} onClick={() => void toggleConnect()}>{connectionBusy ? (connected ? "断开中…" : "连接中…") : connected ? "断开" : "连接"}</button>
+              <button type="button" className="secondary" disabled={connected || connectionBusy} onClick={() => void api.listPorts().then((items) => { setPorts(items); setPort((current) => items.includes(current) ? current : items[0] || ""); }).catch((error) => onMessage(explain(error)))}>{t("刷新")}</button>
+              <button type="button" className={connected ? "danger" : "primary"} disabled={connectionBusy || (!connected && !port)} onClick={() => void toggleConnect()}>{connectionBusy ? (connected ? t("断开中…") : t("连接中…")) : connected ? t("断开") : t("连接")}</button>
             </div>
-            <button type="button" className="secondary side-scan" disabled={connectionBusy || (!connected && !scanning)} onClick={() => { if (scanning) { scanFlag.current += 1; setScanning(false); } else void scan(); }}>{scanning ? "停止" : "扫描"}</button>
+            <button type="button" className="secondary side-scan" disabled={connectionBusy || (!connected && !scanning)} onClick={() => { if (scanning) { scanFlag.current += 1; setScanning(false); } else void scan(); }}>{scanning ? t("停止") : t("扫描")}</button>
           </div>
           <div className="side-list">
             <ul className="source">
@@ -830,7 +854,7 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                 </li>
               ))}
             </ul>
-            {servos.length === 0 && <div className="empty-inline">{!connected ? "连接后点扫描，找到的 ID 会列在这里。" : scanning ? "正在查找舵机…" : scanAttempted ? "未找到舵机。检查供电和波特率后重新扫描。" : "点击扫描查找舵机。"}</div>}
+            {servos.length === 0 && <div className="empty-inline">{!connected ? t("连接后点扫描，找到的 ID 会列在这里。") : scanning ? t("正在查找舵机…") : scanAttempted ? t("未找到舵机。检查供电和波特率后重新扫描。") : t("点击扫描查找舵机。")}</div>}
           </div>
         </aside>
         <div className="work-main">
@@ -840,15 +864,15 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
               {charts.length > 0 && (
                 <section className="chart-block">
                   <div className="chart-head">
-                    <div className="chart-title"><h2>实时曲线</h2><span>共用数值刻度，单位见图例</span></div>
+                    <div className="chart-title"><h2>{t("实时曲线")}</h2><span>{t("共用数值刻度，单位见图例")}</span></div>
                     <div className="chart-tools">
                       <button type="button" className="text" aria-pressed={pausedHistory !== null}
-                        title="暂停曲线时，数字反馈仍实时更新"
+                        title={t("暂停曲线时，数字反馈仍实时更新")}
                         disabled={pausedHistory === null && (!canWrite || !hasChartData)}
-                        onClick={() => setPausedHistory((current) => current === null ? history : null)}>{pausedHistory === null ? "暂停曲线" : "继续曲线"}</button>
+                        onClick={() => setPausedHistory((current) => current === null ? history : null)}>{pausedHistory === null ? t("暂停曲线") : t("继续曲线")}</button>
                     </div>
                   </div>
-                  <div className="chart-legend" role="group" aria-label="选择叠加曲线">
+                  <div className="chart-legend" role="group" aria-label={t("选择叠加曲线")}>
                     {charts.map((item, index) => {
                       const series = chartHistory[item.address] || [];
                       const on = visibleCharts[item.address] !== false;
@@ -864,33 +888,33 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                   </div>
                   {connected && selected !== null && !broadcast
                     ? <Chart history={chartHistory} registers={charts} visible={visibleCharts} />
-                    : <div className="plot plot-empty">{broadcast ? "广播模式不读取单个设备反馈。" : connected ? "选择一个舵机后显示实时曲线。" : "连接串口并选择舵机后显示实时曲线。"}</div>}
+                    : <div className="plot plot-empty">{broadcast ? t("广播模式不读取单个设备反馈。") : connected ? t("选择一个舵机后显示实时曲线。") : t("连接串口并选择舵机后显示实时曲线。")}</div>}
                 </section>
               )}
               <section className={reads.length > 0 ? "lower" : "lower solo"}>
                 <div className="form">
-                  <div className="inspector-head"><h2>操作</h2></div>
+                  <div className="inspector-head"><h2>{t("操作")}</h2></div>
                   <div className="field">
-                    <label id="send-mode-label">对象</label>
+                    <label id="send-mode-label">{t("对象")}</label>
                     <div className="ctl">
                       <div className="mode-switch" role="group" aria-labelledby="send-mode-label">
-                        <button type="button" className={broadcast ? "" : "on"} aria-pressed={!broadcast} disabled={!connected || connectionBusy} onClick={() => setSendMode(false)}>单播</button>
-                        <button type="button" className={broadcast ? "on" : ""} aria-pressed={broadcast} disabled={!connected || connectionBusy} onClick={() => setSendMode(true)}>广播</button>
+                        <button type="button" className={broadcast ? "" : "on"} aria-pressed={!broadcast} disabled={!connected || connectionBusy} onClick={() => setSendMode(false)}>{t("单播")}</button>
+                        <button type="button" className={broadcast ? "on" : ""} aria-pressed={broadcast} disabled={!connected || connectionBusy} onClick={() => setSendMode(true)}>{t("广播")}</button>
                       </div>
                     </div>
                   </div>
                   {info.operations.move && (
                     <div className="field">
-                      <label htmlFor="move-position-value">位置</label>
+                      <label htmlFor="move-position-value">{t("位置")}</label>
                       <div className="ctl slide">
-                        <input aria-label="目标位置滑块" className="slider" type="range" min={info.motion.min} max={info.motion.max} step={1} value={position}
+                        <input aria-label={t("目标位置滑块")} className="slider" type="range" min={info.motion.min} max={info.motion.max} step={1} value={position}
                           style={{ "--range-progress": `${(position - info.motion.min) / (info.motion.max - info.motion.min || 1) * 100}%` } as CSSProperties}
                           onChange={(event) => {
                             const value = Number(event.target.value);
                             setTargetPosition(value);
                             dispatchPosition(value);
                           }} />
-                        <input id="move-position-value" className="position-input" aria-label="目标位置数值" type="number" min={info.motion.min} max={info.motion.max} step={1}
+                        <input id="move-position-value" className="position-input" aria-label={t("目标位置数值")} type="number" min={info.motion.min} max={info.motion.max} step={1}
                           aria-invalid={!positionValid} aria-describedby="position-hint" value={positionText}
                           onChange={(event) => {
                             const text = event.target.value;
@@ -901,17 +925,17 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                           onKeyDown={(event) => {
                             if (event.key === "Enter" && positionValid) dispatchPosition(Number(positionText));
                           }} />
-                        <button type="button" className="secondary" onClick={() => { setTargetPosition(info.motion.center); dispatchPosition(info.motion.center); }}>填入中位</button>
+                        <button type="button" className="secondary" onClick={() => { setTargetPosition(info.motion.center); dispatchPosition(info.motion.center); }}>{t("填入中位")}</button>
                       </div>
-                      <p id="position-hint" className={positionValid ? "field-help" : "field-help bad"}>{positionValid ? `范围：${positionHint}` : `请输入 ${positionHint}`}</p>
+                      <p id="position-hint" className={positionValid ? "field-help" : "field-help bad"}>{positionValid ? t("范围：{min} 到 {max} 之间的整数", { min: info.motion.min, max: info.motion.max }) : t("请输入 {min} 到 {max} 之间的整数", { min: info.motion.min, max: info.motion.max })}</p>
                     </div>
                   )}
                   {(moveFields.includes("speed") || moveFields.some((field) => field === "accel" || field === "time")) && (
                     <div className="field">
-                      <label htmlFor={moveFields.includes("speed") ? "move-speed" : "move-accel"}>{moveFields.includes("speed") ? "速度" : (moveFields.includes("time") ? "时间" : "加速度")}</label>
+                      <label htmlFor={moveFields.includes("speed") ? "move-speed" : "move-accel"}>{t(moveFields.includes("speed") ? "速度" : (moveFields.includes("time") ? "时间" : "加速度"))}</label>
                       <div className="ctl inline">
                         {moveFields.includes("speed") && <input id="move-speed" className="num" value={speed} inputMode="numeric" onChange={(event) => setSpeed(Number(event.target.value))} />}
-                        {moveFields.includes("speed") && moveFields.some((field) => field === "accel" || field === "time") && <label className="inline-label" htmlFor="move-accel">{moveFields.includes("time") ? "时间" : "加速度"}</label>}
+                        {moveFields.includes("speed") && moveFields.some((field) => field === "accel" || field === "time") && <label className="inline-label" htmlFor="move-accel">{t(moveFields.includes("time") ? "时间" : "加速度")}</label>}
                         {moveFields.some((field) => field === "accel" || field === "time") && <input id="move-accel" className="num" value={accel} inputMode="numeric" onChange={(event) => setAccel(Number(event.target.value))} />}
                       </div>
                     </div>
@@ -919,9 +943,9 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                   {(info.operations.move || motionButtons.length > 0) && (
                     <div className="field plain">
                       <div className="ctl actions">
-                        {info.operations.move && <button type="button" className="primary" disabled={!canAct || !positionValid} onClick={() => void act("move")}>{moveLabel}</button>}
+                        {info.operations.move && <button type="button" className="primary" disabled={!canAct || !positionValid} onClick={() => void act("move")}>{t(moveLabel)}</button>}
                         {motionButtons.map((item) => (
-                          <button type="button" key={item.id} className="secondary" disabled={!canAct} onClick={() => void act(item.id)}>{item.label}</button>
+                          <button type="button" key={item.id} className="secondary" disabled={!canAct} onClick={() => void act(item.id)}>{t(item.label)}</button>
                         ))}
                       </div>
                     </div>
@@ -929,7 +953,7 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                 </div>
                 {reads.length > 0 && (
                   <section className="inspector" aria-labelledby="feedback-title">
-                    <div className="inspector-head"><h2 id="feedback-title">实时反馈</h2><span>{canWrite ? "实时更新" : "等待设备"}</span></div>
+                    <div className="inspector-head"><h2 id="feedback-title">{t("实时反馈")}</h2><span>{canWrite ? t("实时更新") : t("等待设备")}</span></div>
                     <dl className="metrics">
                       {reads.map((item) => (
                         <div className="metric" key={item.address} data-role={item.role}>
@@ -944,28 +968,28 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
               </div>
               {hasConfig && (
                 <section className="config-panel">
-                  <h2>配置</h2>
+                  <h2>{t("配置")}</h2>
                   <div className="config-row">
                     {inputButtons.map((item) => (
                       <label key={item.id} className="pair">
-                        <span>{item.input === "id" ? "新 ID" : "波特率"}</span>
+                        <span>{item.input === "id" ? t("新 ID") : t("波特率")}</span>
                         {item.input === "id" ? (
-                          <input className="id-input" inputMode="numeric" aria-label="新 ID" value={Number.isNaN(newId) ? "" : newId} onChange={(event) => setNewId(event.target.value === "" ? Number.NaN : Number(event.target.value))} />
+                          <input className="id-input" inputMode="numeric" aria-label={t("新 ID")} value={Number.isNaN(newId) ? "" : newId} onChange={(event) => setNewId(event.target.value === "" ? Number.NaN : Number(event.target.value))} />
                         ) : (
-                          <Select className="baud-input" label="波特率" value={nextBaud} options={info.baudrates.map((item) => ({ value: item, label: String(item) }))} onChange={(value) => setNextBaud(Number(value))} />
+                          <Select className="baud-input" label={t("波特率")} value={nextBaud} options={info.baudrates.map((item) => ({ value: item, label: String(item) }))} onChange={(value) => setNextBaud(Number(value))} />
                         )}
-                        <button type="button" className="secondary" disabled={!canAct} onClick={() => item.input === "id" ? submitId() : void act(item.id)}>{item.label}</button>
+                        <button type="button" className="secondary" disabled={!canAct} onClick={() => item.input === "id" ? submitId() : void act(item.id)}>{t(item.label)}</button>
                       </label>
                     ))}
                   </div>
                   {configButtons.length > 0 && (
                     <div className="config-actions">
                       {configButtons.map((item) => (
-                        <button type="button" key={item.id} className="secondary" disabled={!canAct} onClick={() => void act(item.id)}>{item.label}</button>
+                        <button type="button" key={item.id} className="secondary" disabled={!canAct} onClick={() => void act(item.id)}>{t(item.label)}</button>
                       ))}
                     </div>
                   )}
-                  {info.operations.setBaud?.apply === "reboot" && <p className="bench-note">修改波特率后需要重新上电。</p>}
+                  {info.operations.setBaud?.apply === "reboot" && <p className="bench-note">{t("修改波特率后需要重新上电。")}</p>}
                 </section>
               )}
             </div>
@@ -973,16 +997,16 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
           {tab === "params" && (
             <div className="pane-scroll params-pane">
               <div className="param-tools">
-                <input type="search" aria-label="搜索参数名称或地址" placeholder="搜索参数名称或地址" value={paramQuery} onChange={(event) => setParamQuery(event.target.value)} />
-                <label className="param-filter"><input type="checkbox" checked={onlyWritable} onChange={(event) => setOnlyWritable(event.target.checked)} />只看可写</label>
-                {(paramQuery || onlyWritable) && <button type="button" className="text" onClick={() => { setParamQuery(""); setOnlyWritable(false); }}>清除筛选</button>}
-                <span className="param-count" role="status">{paramRows.length} / {info.registers.length} 项</span>
+                <input type="search" aria-label={t("搜索参数名称或地址")} placeholder={t("搜索参数名称或地址")} value={paramQuery} onChange={(event) => setParamQuery(event.target.value)} />
+                <label className="param-filter"><input type="checkbox" checked={onlyWritable} onChange={(event) => setOnlyWritable(event.target.checked)} />{t("只看可写")}</label>
+                {(paramQuery || onlyWritable) && <button type="button" className="text" onClick={() => { setParamQuery(""); setOnlyWritable(false); }}>{t("清除筛选")}</button>}
+                <span className="param-count" role="status">{paramRows.length} / {info.registers.length} {t("项")}</span>
               </div>
-              {paramReadError && <p className="param-read-error" role="status">{paramReadError} 恢复连接后会自动重试。</p>}
+              {paramReadError && <p className="param-read-error" role="status">{paramReadError} {t("恢复连接后会自动重试。")}</p>}
               <div className="param-scroll">
               <table className="param-table">
                 <thead>
-                  <tr><th scope="col">地址</th><th scope="col">名称</th><th scope="col">区域</th><th scope="col">权限</th><th scope="col">长度</th><th scope="col">当前值</th><th scope="col">目标值 / 操作</th></tr>
+                  <tr><th scope="col">{t("地址")}</th><th scope="col">{t("名称")}</th><th scope="col">{t("区域")}</th><th scope="col">{t("权限")}</th><th scope="col">{t("长度")}</th><th scope="col">{t("当前值")}</th><th scope="col">{t("目标值 / 操作")}</th></tr>
                 </thead>
                 <tbody>
                   {paramRows.map(({ register, value }) => {
@@ -997,31 +1021,31 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                     return (
                       <tr key={register.address} className={edited ? "param-row edited" : "param-row"}>
                         <td>{register.address}</td>
-                        <td>{register.name}</td>
+                        <td>{t(register.name)}</td>
                         <td>{register.area}</td>
-                        <td>{writable ? "读写" : "只读"}</td>
+                        <td>{writable ? t("读写") : t("只读")}</td>
                         <td>{register.size}</td>
-                        <td className={value?.error ? "value read-error" : "value"} title={value?.error ? explain(value.error) : undefined}>{value?.error ? "读取失败" : shown === "" ? "--" : <>{shown}{register.unit && <small> {register.unit}</small>}</>}</td>
+                        <td className={value?.error ? "value read-error" : "value"} title={value?.error ? t(explain(value.error)) : undefined}>{value?.error ? t("读取失败") : shown === "" ? "--" : <>{shown}{register.unit && <small> {register.unit}</small>}</>}</td>
                         <td className="write">
                           {writable ? (
                             <div className="write-cell">
                               <div className="write-pair">
-                                <input aria-label={`写入${register.name}`} inputMode="decimal" placeholder={shown || "目标值"} disabled={writing}
+                                <input aria-label={t("写入{name}", { name: t(register.name) })} inputMode="decimal" placeholder={shown || t("目标值")} disabled={writing}
                                   aria-invalid={invalid} aria-describedby={feedback ? `write-status-${register.address}` : undefined}
                                   value={text} onChange={(event) => {
                                     setDrafts((prev) => ({ ...prev, [register.address]: event.target.value }));
                                     setWriteStatus((prev) => { const next = { ...prev }; delete next[register.address]; return next; });
                                   }} />
-                                <button type="button" className="secondary" disabled={!canWrite || writing || text.trim() === "" || invalid} onClick={() => void writeRow(register.address)}>{writing ? "写入中…" : "写入"}</button>
+                                <button type="button" className="secondary" disabled={!canWrite || writing || text.trim() === "" || invalid} onClick={() => void writeRow(register.address)}>{writing ? t("写入中…") : t("写入")}</button>
                               </div>
-                              {feedback && <span id={`write-status-${register.address}`} className={`write-status ${status?.tone || (invalid ? "bad" : "draft")}`} role="status">{feedback}</span>}
+                              {feedback && <span id={`write-status-${register.address}`} className={`write-status ${status?.tone || (invalid ? "bad" : "draft")}`} role="status">{t(feedback)}</span>}
                             </div>
-                          ) : <span aria-label="只读参数">—</span>}
+                          ) : <span aria-label={t("只读参数")}>—</span>}
                         </td>
                       </tr>
                     );
                   })}
-                  {paramRows.length === 0 && <tr><td colSpan={7} className="param-empty">没有匹配的参数。修改搜索内容或清除筛选。</td></tr>}
+                  {paramRows.length === 0 && <tr><td colSpan={7} className="param-empty">{t("没有匹配的参数。修改搜索内容或清除筛选。")}</td></tr>}
                 </tbody>
               </table>
               </div>
@@ -1030,15 +1054,15 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
           {tab === "docs" && (
             <div className="docs-pane">
               <section className="docs-overview" aria-labelledby="docs-model-title">
-                <div className="docs-heading"><h2 id="docs-model-title">{info.name} 型号资料</h2>{info.version && <span className="docs-version">扩展 {info.version}</span>}</div>
-                {info.description && <p className="docs-description">{info.description}</p>}
+                <div className="docs-heading"><h2 id="docs-model-title">{info.name} {t("型号资料")}</h2>{info.version && <span className="docs-version">{t("扩展 {version}", { version: info.version })}</span>}</div>
+                {info.description && <p className="docs-description">{modelText(info.id, info.description)}</p>}
                 <dl className="docs-meta">
-                  <div><dt>默认波特率</dt><dd>{info.defaultBaud.toLocaleString()} bps</dd></div>
-                  <div><dt>附带资源</dt><dd>{(info.resources ?? []).length} 份</dd></div>
+                  <div><dt>{t("默认波特率")}</dt><dd>{info.defaultBaud.toLocaleString()} bps</dd></div>
+                  <div><dt>{t("附带资源")}</dt><dd>{(info.resources ?? []).length} {t("份")}</dd></div>
                 </dl>
               </section>
               <section className="docs-resources" aria-labelledby="docs-resources-title">
-                <h2 id="docs-resources-title">文档与开发工具</h2>
+                <h2 id="docs-resources-title">{t("文档与开发工具")}</h2>
                 {(info.resources ?? []).length > 0 ? (
                   <ul className="resource-list">
                     {info.resources.map((item) => {
@@ -1047,15 +1071,15 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                         <li key={item.url}>
                           <button type="button" className="resource-link" onClick={() => void api.openExternal(item.url).catch((error) => onMessage(`无法打开${item.name}。${explain(error)}`))}>
                             <span className="resource-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 3H6v18h12V7Zm0 0v4h4M9 12h6M9 16h6" /></svg></span>
-                            <span className="resource-copy"><strong>{item.name}</strong><small><span className="resource-kind">{details.kind}</span><span className="resource-filename" title={item.url}>{details.filename}</span></small></span>
-                            <span className="resource-action">{details.download ? "下载" : "打开"}<svg viewBox="0 0 20 20" aria-hidden="true">{details.download ? <path d="M10 3v10m-4-4 4 4 4-4M4 15v2h12v-2" /> : <path d="M11 4h5v5M16 4l-8 8M8 4H4v12h12v-4" />}</svg></span>
+                            <span className="resource-copy"><strong>{t(item.name)}</strong><small><span className="resource-kind">{t(details.kind)}</span><span className="resource-filename" title={item.url}>{details.filename}</span></small></span>
+                            <span className="resource-action">{details.download ? t("下载") : t("打开")}<svg viewBox="0 0 20 20" aria-hidden="true">{details.download ? <path d="M10 3v10m-4-4 4 4 4-4M4 15v2h12v-2" /> : <path d="M11 4h5v5M16 4l-8 8M8 4H4v12h12v-4" />}</svg></span>
                           </button>
                         </li>
                       );
                     })}
                   </ul>
                 ) : (
-                  <div className="docs-empty"><h3>暂无附带资料</h3><p>此型号的扩展尚未提供文档或开发工具。可在订阅页检查是否有扩展更新。</p></div>
+                  <div className="docs-empty"><h3>{t("暂无附带资料")}</h3><p>{t("此型号的扩展尚未提供文档或开发工具。可在订阅页检查是否有扩展更新。")}</p></div>
                 )}
               </section>
             </div>
@@ -1148,14 +1172,13 @@ function formatNumber(value: number) {
 }
 
 function registerLabel(register: ExtensionInfo["registers"][number]) {
-  if (!register.unit) return register.name;
-  const name = register.name.replace(/\s*[（(][^()（）]*[)）]\s*$/, "");
-  return `${name} (${register.unit})`;
+  const name = register.unit ? register.name.replace(/\s*[（(][^()（）]*[)）]\s*$/, "") : register.name;
+  return register.unit ? `${t(name)} (${register.unit})` : t(name);
 }
 
 function metricLabel(register: ExtensionInfo["registers"][number]) {
   const name = register.name.replace(/^当前/, "");
-  return register.unit ? name.replace(/\s*[（(][^()（）]*[)）]\s*$/, "") : name;
+  return t(register.unit ? name.replace(/\s*[（(][^()（）]*[)）]\s*$/, "") : name);
 }
 
 function chartColor(index: number): CSSProperties {
@@ -1190,9 +1213,9 @@ function explain(error: unknown) {
 function Chart({ history, registers, visible }: { history: TelemetryHistory; registers: ExtensionInfo["registers"]; visible: Record<number, boolean> }) {
   const channels = registers.map((register, index) => ({ register, index, series: history[register.address] || [] }))
     .filter(({ register }) => visible[register.address] !== false);
-  if (channels.length === 0) return <div className="plot plot-empty" role="status">选择至少一个通道查看曲线。</div>;
+  if (channels.length === 0) return <div className="plot plot-empty" role="status">{t("选择至少一个通道查看曲线。")}</div>;
   const points = channels.flatMap(({ series }) => series);
-  if (points.length === 0) return <div className="plot plot-empty" role="status">尚未收到所选通道的数据，请检查设备连接。</div>;
+  if (points.length === 0) return <div className="plot plot-empty" role="status">{t("尚未收到所选通道的数据，请检查设备连接。")}</div>;
   const values = points.map((point) => point.value);
   const min = Math.min(...values);
   const max = Math.max(...values);
@@ -1205,13 +1228,13 @@ function Chart({ history, registers, visible }: { history: TelemetryHistory; reg
     x: duration > 0 ? ((point.time - firstTime) / duration) * 1000 : 1000,
     y: 100 - ((point.value - low) / (high - low)) * 100,
   });
-  const units = new Set(channels.map(({ register }) => register.unit || "数值"));
-  const axisUnit = units.size === 1 ? [...units][0] : "数值，单位见图例";
+  const units = new Set(channels.map(({ register }) => register.unit || t("数值")));
+  const axisUnit = units.size === 1 ? [...units][0] : t("数值，单位见图例");
   const axisNumber = (value: number) => String(Number(value.toPrecision(4)));
-  const seconds = (time: number) => `${formatNumber(time / 1000)} 秒`;
+  const seconds = (time: number) => t("{value} 秒", { value: formatNumber(time / 1000) });
   return (
-    <div className="plot chart-graph" role="img" aria-label={`叠加曲线：${channels.map(({ register }) => registerLabel(register)).join("、")}，最近 ${seconds(duration)}，共用数值刻度，单位见图例`}>
-      <div className="chart-y" aria-label={`纵轴：${axisUnit}`}>
+    <div className="plot chart-graph" role="img" aria-label={t("叠加曲线：{names}，最近 {time}，共用数值刻度，单位见图例", { names: channels.map(({ register }) => registerLabel(register)).join(t("、")), time: seconds(duration) })}>
+      <div className="chart-y" aria-label={t("纵轴：{unit}", { unit: axisUnit })}>
         <span>{axisNumber(high)}</span><span>{axisNumber((high + low) / 2)}</span><span>{axisNumber(low)}</span>
       </div>
       <svg viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
@@ -1227,10 +1250,10 @@ function Chart({ history, registers, visible }: { history: TelemetryHistory; reg
           );
         })}
       </svg>
-      <div className="chart-x" aria-label="距最新采样的时间">
+      <div className="chart-x" aria-label={t("距最新采样的时间")}>
         <span>{duration > 0 ? `−${seconds(duration)}` : ""}</span>
         <span>{duration > 0 ? `−${seconds(duration / 2)}` : ""}</span>
-        <span>0 秒</span>
+        <span>{t("0 秒")}</span>
       </div>
     </div>
   );

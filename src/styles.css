@@ -129,6 +129,9 @@ input[type="checkbox"]:checked { border-color: var(--brand); background: var(--b
 .window-title { display: flex; align-items: center; gap: var(--space-small); min-width: 0; padding-left: var(--space-panel); pointer-events: none; }
 .window-title strong { font-size: var(--font-app); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .window-title .app-icon { width: var(--icon-size); height: var(--icon-size); object-fit: contain; flex: 0 0 auto; }
+.locale-switch { display: flex; align-items: center; }
+.locale-switch select { height: 28px; padding: 0 8px; border: 0; border-radius: var(--control-radius); background: transparent; color: inherit; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .window-controls { display: flex; align-self: stretch; margin-left: auto; }
 .window-controls button { display: grid; place-items: center; width: var(--window-control-width); padding: 0; border: 0; border-radius: 0; background: transparent; }
 .window-controls button:not(:disabled):hover { background: var(--well); }
@@ -341,15 +344,20 @@ input[type="checkbox"]:checked { border-color: var(--brand); background: var(--b
 .body p {
   margin: 0;
   color: var(--secondary);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  min-height: 40px;
   font-size: var(--font-caption);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
-.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: auto; }
-.chips i { font-style: normal; font-size: var(--font-caption); color: var(--secondary); padding-right: var(--space-tiny); }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: auto; padding-top: 4px; }
+.chips i {
+  font-style: normal;
+  font-size: var(--font-caption);
+  line-height: 18px;
+  color: var(--ink);
+  background: var(--fill);
+  border-radius: var(--radius-pill);
+  padding: 0 8px;
+}
 
 .panel {
   display: flex;
@@ -361,6 +369,10 @@ input[type="checkbox"]:checked { border-color: var(--brand); background: var(--b
   margin-top: 16px;
 }
 .panel h2, .chart-block h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.repo-link { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.repo-mark { display: grid; place-items: center; width: 32px; padding: 0; }
+.repo-link svg, .repo-mark svg { width: 16px; height: 16px; fill: currentColor; }
 .panel > input,
 .panel > .locked-url,
 .panel > .row,
@@ -413,6 +425,8 @@ select { appearance: none; padding-right: 28px; background-image: url("data:imag
 .secondary { background: var(--fill); color: var(--ink); }
 .text, .danger { background: transparent; padding: 0 8px; }
 .text { color: var(--brand); }
+.text.repo-mark { width: 32px; padding: 0; }
+.text.repo-link { display: inline-flex; align-items: center; gap: 6px; }
 .danger { color: var(--danger); }
 .text:not(:disabled):hover, .secondary:not(:disabled):hover { background: var(--well); }
 input:focus-visible, select:focus-visible, button:focus-visible { outline: var(--focus-width) solid var(--brand); outline-offset: var(--focus-offset); }
