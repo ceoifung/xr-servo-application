@@ -1,14 +1,22 @@
 # 小R舵机
 
-桌面程序只提供连接、扫描、控制、参数表和曲线。舵机型号是远程扩展，从目录网址加载。
+桌面程序负责连接、扫描、控制、参数表和曲线。舵机型号来自官方扩展仓库 [servo_sdk](https://github.com/ceoifung/servo_sdk)。
 
-开发时可以用本地静态服务查看扩展文件。程序里的官方订阅始终从 GitHub Pages 获取：
+按 [PolyForm Noncommercial 1.0.0](LICENSE) 授权。可以查看和修改源码，不能用于商业用途。
+
+## 开发
 
 ```shell
 npm install
 npm run dev
 ```
 
-官方订阅固定为 `https://ceoifung.github.io/servo_sdk/extensions/catalog.json`。软件版本写在 `package.json`。推送 `v*` 标签后，GitHub Actions 会构建 Windows、Linux、macOS arm64 和 macOS x64，并发布到 [Releases](https://github.com/ceoifung/xr-servo-application/releases)。检查更新从最新 Release 读取版本和对应安装包。
+官方订阅固定为 `https://ceoifung.github.io/servo_sdk/extensions/catalog.json`。
 
-自己做一个型号时，复制 `extensions/xr-3230/extension.js`。`registers` 里 `access: "rw"` 的行可以在参数页修改，`chart: true` 的行进入曲线，`gauge` 进入仪表。文件和封面放到网址上，在软件里粘贴 `extension.js` 的地址。
+## 发布
+
+软件版本写在 `package.json`。推送 `v*` 标签后，GitHub Actions 会构建 Windows、Linux、macOS arm64 和 macOS x64，并发布到 [Releases](https://github.com/ceoifung/xr-servo-application/releases)。检查更新从最新 Release 读取版本和对应安装包。
+
+## 新型号
+
+官方型号提交到 [servo_sdk](https://github.com/ceoifung/servo_sdk)，由官方合并后才会出现在订阅里。本仓库的 `extensions/` 只用于本地查看扩展文件。
