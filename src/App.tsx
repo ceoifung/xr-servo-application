@@ -7,7 +7,7 @@ import { newProject } from "./extension-project";
 import { readEditorDraft, type EditorDraft } from "./library";
 import { WindowChrome } from "./WindowChrome";
 import { BackButton } from "./BackButton";
-import { APP_REPO, OFFICIAL_CATALOG, SERVO_SDK_REPO, deletePackages, diffCatalog, downloadSubscription, exportLocalPackage, fetchAppRelease, importLocalPackage, listSubscription, loadLibrary, readPackage, saveLocal, saveOfficial, savePackage, saveUsers, withLocalCovers, type AppRelease, type DownloadProgress, type UpdateChange, type UserSubscription } from "./library";
+import { APP_REPO, OFFICIAL_CATALOG, SERVO_SDK_REPO, checkAppUpdate, deletePackages, diffCatalog, downloadSubscription, exportLocalPackage, importLocalPackage, listSubscription, loadLibrary, readPackage, releasePage, restartApp, saveLocal, saveOfficial, savePackage, saveUsers, withLocalCovers, type DownloadProgress, type UpdateChange, type UpdateSource, type UserSubscription } from "./library";
 import type { CatalogEntry, ExtensionInfo, RegisterValue, Sample } from "./types";
 
 type Page = "shelf" | "subscribe";
@@ -75,7 +75,7 @@ export function App() {
   const [working, setWorking] = useState(false);
   const [officialUpdates, setOfficialUpdates] = useState<UpdateChange[]>([]);
   const [userUpdates, setUserUpdates] = useState<Record<string, UpdateChange[]>>({});
-  const [appUpdate, setAppUpdate] = useState<AppRelease | null>(null);
+  const [appUpdate, setAppUpdate] = useState<UpdateSource | null>(null);
   const toastSeq = useRef(0);
   const busy = useRef(false);
   const packageInput = useRef<HTMLInputElement>(null);
@@ -169,14 +169,10 @@ export function App() {
   async function checkAppUpdates(announce: boolean) {
     const work = async () => {
       if (announce) showToast("正在查看有没有新版本。", "neutral");
-      try {
-        const nextApp = await fetchAppRelease(await api.appTarget());
-        setAppUpdate(nextApp);
-        if (!announce) return;
-        showToast(nextApp ? `软件可以更新到 ${nextApp.version}。` : "已经是最新。", nextApp ? "neutral" : "ok");
-      } catch {
-        if (announce) showToast("软件版本没有查到。检查网络后再试。");
-      }
+      const result = await checkAppUpdate();
+      setAppUpdate(result.source);
+      if (!announce) return;
+      showToast(result.message, result.source ? "neutral" : result.message === "已经是最新。" ? "ok" : "bad");
     };
     if (announce) await run(work);
     else await work();
@@ -215,13 +211,31 @@ export function App() {
   }
 
   async function downloadApp() {
-    if (!appUpdate?.url) {
+    if (!appUpdate) {
       showToast("还没有可下载的安装包。");
       return;
     }
+    await run(async () => {
+      try {
+        showToast("正在下载安装包，请不要关闭软件。", "neutral");
+        await appUpdate.install((percent) => setTask({ label: "软件下载进度", done: percent, total: 100 }));
+        setTask({ label: "正在安装新版本", done: 100, total: 100 });
+        setAppUpdate(null);
+        showToast("新版本已安装，正在重新启动。", "ok");
+        await restartApp();
+      } catch (error) {
+        showToast(explain(error));
+      } finally {
+        setTask(null);
+      }
+    });
+  }
+
+  async function openReleaseNote() {
+    if (!appUpdate) return;
     try {
-      await api.openExternal(appUpdate.url);
-      showToast("已打开软件下载页面。", "ok");
+      await api.openExternal(releasePage(appUpdate.version));
+      showToast("已打开更新说明。", "ok");
     } catch (error) {
       showToast(explain(error));
     }
@@ -373,7 +387,17 @@ export function App() {
     <div className="shell">
       <WindowChrome onError={showToast} />
       {toast && <div className={`toast ${toast.tone}`} role="status" key={toast.id}>{t(toast.text)}</div>}
-      {task && <DownloadDialog task={task} />}
+      {task && (task.label !== "软件下载进度"
+        ? <DownloadDialog task={task} />
+        : (
+          <div className="scrim">
+            <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="app-update-title">
+              <h2 id="app-update-title">{t("正在下载新版本")}</h2>
+              <p>{task.done >= 100 ? t("正在安装，软件会自动重新启动。") : `${t("安装包下载到")} ${task.done}%`}</p>
+              <div className="meter" aria-hidden="true"><span style={{ width: `${Math.max(8, task.done)}%` }} /></div>
+            </div>
+          </div>
+        ))}
       {!active && editor === undefined && (
         <header className="topbar">
           <nav className="tabs" role="radiogroup" aria-label={t("页面")}>
@@ -383,13 +407,14 @@ export function App() {
             </button>
           </nav>
           <div className="head-actions">
-            {appUpdate && <span className="update-flag">{t("软件有更新")}</span>}
+            {appUpdate && <span className="update-flag">{t("软件有更新")} {appUpdate.version}</span>}
             <label className="locale-switch">
               <span className="sr-only">{t("语言")}</span>
               <select aria-label={t("语言")} value={locale} onChange={(event) => setLocale(event.target.value as typeof locale)}>
                 {locales.map((item) => <option key={item} value={item}>{localeNames[item]}</option>)}
               </select>
             </label>
+            {appUpdate && <button type="button" className="text" onClick={() => void openReleaseNote()}>{t("更新说明")}</button>}
             <button className={appUpdate ? "primary" : "text"} disabled={working} onClick={() => void (appUpdate ? downloadApp() : checkAppUpdates(true))}>{t(appUpdate ? "立即更新" : "检查更新")}</button>
             <button type="button" className="text repo-mark" aria-label={t("软件源码")} onClick={() => void api.openExternal(APP_REPO)}><GithubMark /></button>
           </div>

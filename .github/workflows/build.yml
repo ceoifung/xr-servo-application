@@ -65,12 +65,15 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: ${{ github.ref_name }}
           releaseBody: ${{ contains(github.ref_name, '-') && '预览版本。' || '安装包在下方附件。' }}
           prerelease: ${{ contains(github.ref_name, '-') }}
-          includeUpdaterJson: false
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
           args: ${{ matrix.args }}
 
       - name: Upload bundles
@@ -79,3 +82,40 @@ jobs:
           name: ${{ matrix.name }}
           if-no-files-found: error
           path: src-tauri/target/**/release/bundle/**
+
+  publish_updater_manifest:
+    name: Publish updater manifest
+    needs: build
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Attach update.json to fixed updater release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          cd "$work"
+          gh release download "$TAG" --repo "$REPO" --pattern "latest.json" --clobber
+          if [ ! -f latest.json ]; then
+            echo "::error::latest.json 没有生成，检查 uploadUpdaterJson 和签名密钥。"
+            exit 1
+          fi
+          cp latest.json update.json
+          node -e '
+            const fs = require("fs");
+            const raw = fs.readFileSync("latest.json", "utf8");
+            if (!JSON.parse(raw).version) { console.error("清单里没有版本号"); process.exit(1); }
+            const proxied = raw.replaceAll("https://github.com/", "https://gh-proxy.org/https://github.com/");
+            fs.writeFileSync("update-proxy.json", proxied);
+          '
+          if ! gh release view updater --repo "$REPO" >/dev/null 2>&1; then
+            gh release create updater --repo "$REPO" --title "updater" \
+              --notes "软件更新清单固定入口，请勿删除。" --latest=false
+          fi
+          gh release upload updater update.json update-proxy.json --repo "$REPO" --clobber
+          echo "已更新 updater 清单：$TAG"

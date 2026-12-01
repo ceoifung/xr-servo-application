@@ -15,7 +15,9 @@ npm run dev
 
 ## 发布
 
-软件版本写在 `package.json`。推送 `v*` 标签后，GitHub Actions 会构建 Windows、Linux、macOS arm64 和 macOS x64，并发布到 [Releases](https://github.com/ceoifung/xr-servo-application/releases)。检查更新从最新 Release 读取版本和对应安装包。
+软件版本写在 `package.json`。推送 `v*` 标签后，GitHub Actions 会构建 Windows、Linux、macOS arm64 和 macOS x64，并发布到 [Releases](https://github.com/ceoifung/xr-servo-application/releases)。
+
+检查更新走 `tauri-plugin-updater`，清单固定在 `releases/download/updater/update.json`，不经过 GitHub API。签名密钥和首次发布步骤见 [docs/updater-setup.md](docs/updater-setup.md)。
 
 ## 新型号
 

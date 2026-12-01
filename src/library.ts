@@ -6,24 +6,29 @@ import type { Catalog, CatalogEntry, ExtensionInfo } from "./types";
 export const OFFICIAL_CATALOG = "https://ceoifung.github.io/servo_sdk/extensions/catalog.json";
 export const SERVO_SDK_REPO = "https://github.com/ceoifung/servo_sdk";
 export const APP_REPO = "https://github.com/ceoifung/xr-servo-application";
-const APP_RELEASES = "https://api.github.com/repos/ceoifung/xr-servo-application/releases/latest";
 
 export interface AppRelease {
   version: string;
-  url: string;
+  notes: string;
 }
 
 export function newerVersion(remote: string, local: string) {
-  const parse = (value: string) => value.replace(/^v/, "").split(".").map((part) => Number.parseInt(part, 10) || 0);
-  const left = parse(remote);
-  const right = parse(local);
-  const length = Math.max(left.length, right.length);
+  const split = (value: string) => {
+    const [core, pre = ""] = value.replace(/^v/i, "").split("-", 2);
+    return { parts: core.split(".").map((part) => Number.parseInt(part, 10) || 0), pre };
+  };
+  const left = split(remote);
+  const right = split(local);
+  const length = Math.max(left.parts.length, right.parts.length);
   for (let index = 0; index < length; index += 1) {
-    const next = left[index] || 0;
-    const current = right[index] || 0;
+    const next = left.parts[index] || 0;
+    const current = right.parts[index] || 0;
     if (next !== current) return next > current;
   }
-  return false;
+  if (left.pre === right.pre) return false;
+  if (!left.pre) return true;
+  if (!right.pre) return false;
+  return left.pre.localeCompare(right.pre, "en", { numeric: true }) > 0;
 }
 
 function matchesTarget(name: string, target: string) {
@@ -35,24 +40,111 @@ function matchesTarget(name: string, target: string) {
   return false;
 }
 
-export async function fetchAppRelease(target: string): Promise<AppRelease | null> {
-  const response = await fetch(APP_RELEASES, { cache: "no-store", headers: { Accept: "application/vnd.github+json" } });
-  if (response.status === 404) return null;
-  if (!response.ok) throw new Error("软件版本没有查到。");
-  const data = await response.json() as {
-    tag_name?: string;
-    html_url?: string;
-    assets?: { name: string; browser_download_url: string }[];
-  };
-  const version = (data.tag_name || "").replace(/^v/, "");
-  if (!version || !newerVersion(version, __APP_VERSION__)) return null;
-  const assets = data.assets || [];
-  const matched = assets.filter((item) => matchesTarget(item.name, target));
-  const asset = matched.find((item) => item.name.toLowerCase().endsWith(".msi"))
-    || matched.find((item) => item.name.toLowerCase().includes("setup"))
-    || matched[0];
-  return { version, url: asset?.browser_download_url || data.html_url || "" };
+const UPDATE_ENDPOINTS = [
+  "https://github.com/ceoifung/xr-servo-application/releases/download/updater/update.json",
+  "https://gh-proxy.org/https://github.com/ceoifung/xr-servo-application/releases/download/updater/update.json",
+  "https://ghfast.top/https://github.com/ceoifung/xr-servo-application/releases/download/updater/update.json",
+];
+
+const UPDATE_TAG = "https://github.com/ceoifung/xr-servo-application/releases/tag";
+
+export function releasePage(version: string) {
+  return version ? `${UPDATE_TAG}/v${version.replace(/^v/, "")}` : APP_REPO;
 }
+
+function rustTarget() {
+  if (navigator.userAgent.includes("Macintosh") || navigator.userAgent.includes("Mac OS")) {
+    return /arm64|aarch64/i.test(navigator.userAgent) ? "macos-aarch64" : "macos-x86_64";
+  }
+  if (navigator.userAgent.includes("Linux")) return "linux-x86_64";
+  return "windows-x86_64";
+}
+
+async function fetchUpdateManifest() {
+  let lastError = "没有取到软件版本清单。";
+  for (const endpoint of UPDATE_ENDPOINTS) {
+    try {
+      const response = await fetch(endpoint, { cache: "no-store" });
+      if (!response.ok) {
+        lastError = `版本清单返回 ${response.status}。`;
+        continue;
+      }
+      return await response.json() as {
+        version?: string;
+        notes?: string;
+        platforms?: Record<string, { url?: string }>;
+      };
+    } catch {
+      lastError = "版本清单没有下载成功。";
+    }
+  }
+  throw new Error(lastError);
+}
+
+export interface UpdateSource {
+  version: string;
+  notes: string;
+  install: (onProgress: (percent: number) => void) => Promise<void>;
+}
+
+export interface UpdateCheck {
+  source: UpdateSource | null;
+  message: string;
+}
+
+export async function fetchAppRelease(target: string): Promise<AppRelease | null> {
+  const manifest = await fetchUpdateManifest();
+  const version = (manifest.version || "").replace(/^v/, "");
+  if (!version) return null;
+  const platforms = manifest.platforms || {};
+  const platform = target || rustTarget();
+  const matched = Object.keys(platforms).some((key) => key === platform && platforms[key]?.url);
+  if (!matched) return null;
+  return { version, notes: manifest.notes || "" };
+}
+
+export async function checkAppUpdate(): Promise<UpdateCheck> {
+  const { check } = await import("@tauri-apps/plugin-updater");
+  try {
+    const update = await check();
+    if (!update) return { source: null, message: "已经是最新。" };
+    return {
+      source: {
+        version: update.version.replace(/^v/, ""),
+        notes: update.body || "",
+        install: async (onProgress) => {
+          let total = 0;
+          let done = 0;
+          await update.downloadAndInstall((event) => {
+            if (event.event === "Started") {
+              total = event.data.contentLength || 0;
+              onProgress(0);
+            } else if (event.event === "Progress") {
+              done += event.data.chunkLength;
+              onProgress(total > 0 ? Math.min(99, Math.round((done / total) * 100)) : 0);
+            } else if (event.event === "Finished") {
+              onProgress(100);
+            }
+          });
+        },
+      },
+      message: `软件可以更新到 ${update.version}。`,
+    };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    if (/could not fetch|update endpoint|timed out|dns|connect/i.test(detail)) {
+      return { source: null, message: "版本清单没有取到，检查网络后再试。" };
+    }
+    return { source: null, message: `软件更新没有完成：${detail}` };
+  }
+}
+
+export async function restartApp() {
+  const { relaunch } = await import("@tauri-apps/plugin-process");
+  await relaunch();
+}
+
+export { rustTarget, matchesTarget };
 
 export interface UserSubscription {
   url: string;
