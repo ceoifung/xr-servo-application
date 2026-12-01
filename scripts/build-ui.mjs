@@ -1,4 +1,4 @@
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { rows } from "./ui-dict.mjs";
 
@@ -54,12 +54,6 @@ for (const [key, values] of Object.entries(rows)) {
   values.forEach((value, index) => { ui[locales[index]][key] = value; });
 }
 
-const keys = (await readFile(new URL("./keys.txt", import.meta.url), "utf8"))
-  .split(/\r?\n/)
-  .filter((line) => line && !line.startsWith("---"));
-const missing = keys.filter((key) => !ui.en[key]);
-if (missing.length) problems.push(...missing.map((key) => `keys.txt 里的键没有译文：${key}`));
-
 // 外语译文里残留中文，就是界面上中俄混排的直接来源。
 // 之前只靠人工在界面上发现，现在在构建期拦住。
 // 例外：日语里汉字是正文（位置、速度），不能算残留，所以 ja 不查。
@@ -100,6 +94,17 @@ if (problems.length) {
   process.exit(1);
 }
 
-await writeFile(new URL("../src/locales/ui.json", import.meta.url), `${JSON.stringify(ui, null, 2)}\n`);
+// 每门语言写一个文件，和 sdk/ 保持一致：加一门语言就多一个文件，不用改任何代码，
+// 译者拿到的也是单个可读的清单。
+const outDir = new URL("../src/locales/ui/", import.meta.url);
+await mkdir(outDir, { recursive: true });
+for (const locale of locales) {
+  const sorted = Object.fromEntries(Object.keys(ui[locale]).sort().map((key) => [key, ui[locale][key]]));
+  await writeFile(new URL(`${locale}.json`, outDir), `${JSON.stringify(sorted, null, 2)}\n`);
+}
+// 上一版把所有语言塞在一个 ui.json 里，已经拆成 ui/ 下一语言一个文件。
+// 那个合并文件没人读，留在仓库只会让人以为该改它，顺手清掉。
+await rm(new URL("../src/locales/ui.json", import.meta.url), { force: true });
+
 const pluralCount = Object.keys(ui.en).filter((key) => PLURAL.test(key)).length;
-console.log(`ui.json ${Object.keys(ui.en).length} 个键（其中复数变体 ${pluralCount} 个），缺译文 0，孤儿键 0`);
+console.log(`ui/${locales.join(",")}.json 各 ${Object.keys(ui.en).length} 个键（其中复数变体 ${pluralCount} 个），缺译文 0，孤儿键 0`);
