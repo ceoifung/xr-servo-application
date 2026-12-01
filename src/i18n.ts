@@ -20,6 +20,11 @@ export const localeNames: Record<Locale, string> = {
 
 const htmlLang: Record<Locale, string> = { zh: "zh-CN", en: "en", es: "es", ru: "ru", ja: "ja" };
 
+// 界面文案的键全集，从 ui.json 的 en 段推出来。
+// t() 只收这里的键，写错或漏翻在 tsc 阶段就报错，不用靠扫描源码去猜。
+// en 是基准语言：新增文案先补 en，其余语种按同一套键补齐。
+export type UiKey = keyof typeof ui.en;
+
 // models 里一个型号说明现在是直接给字符串（旧格式是 { description }），两种都认。
 type Glossary = { strings?: Record<string, string>; models?: Record<string, string | { description?: string }> };
 type Vars = Record<string, string | number>;
@@ -65,10 +70,12 @@ export function lexicon(entry: { key?: string; id?: string }, text: string) {
   return key ? t(key) === key ? t(text) : t(key) : t(text);
 }
 
-// 首页能力标签现在直接存 role 名（position/center/…），可能来自扩展，也可能来自应用自己。
+// 首页能力标签存的是 role 名（position/center/…），可能来自扩展，也可能来自应用自己。
+// 译文在 sdk 词表的 cap.* 里，四门语言都齐；键是运行时拼的，所以走 translate() 而不是受键名约束的 t()。
+// 认不出来的值（老数据里存的是中文）原样交给 translate() 兜底，能命中就翻，命中不了就显示原文。
 const capabilityRoles = new Set(["position", "speed", "torque", "voltage", "temperature", "current", "center"]);
 export function capabilityLabel(text: string) {
-  return capabilityRoles.has(text) ? t(`cap.${text}`) : t(text);
+  return translate(capabilityRoles.has(text) ? `cap.${text}` : text);
 }
 
 const resources = Object.fromEntries(locales.map((locale) => [locale, {
@@ -161,7 +168,19 @@ function currentLocale(): Locale {
   return locales.includes(language as Locale) ? language as Locale : "zh";
 }
 
-export function t(text: string, vars?: Vars) {
+// 写死的文案必须是词表里的键：写错或漏翻，tsc 直接报错，不用等界面上看见中文混排。
+// 但同样叫 t() 的还有另一类调用——运行时拼出来的文本（错误信息、扩展里的动态文案），
+// 它们静态无法枚举，也不能要求出现在词表里。用条件类型区分：
+//   K 是具体字面量  → 必须是 UiKey
+//   K 是宽泛 string → 放行（确实来自运行时）
+// 这样组件里那些 label:string 的 prop 不用一个个改类型，链条不会一路往下传。
+type KeyArg<K extends string> = string extends K ? string : K extends UiKey ? K : never;
+
+export function t<K extends string>(text: KeyArg<K>, vars?: Vars): string {
+  return translate(text, vars);
+}
+
+function translate(text: string, vars?: Vars): string {
   if (!text) return text;
   let key = text;
   // 调用方显式给了占位值就以它为准，不再回头用正则从中文骨架里抠变量——
