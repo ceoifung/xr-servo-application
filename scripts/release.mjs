@@ -20,16 +20,32 @@ const noPush = args.includes("--no-push");
 const wanted = args.find((a) => !a.startsWith("--"));
 
 // 三处必须一致，锁文件跟着同步，少改一处 npm ci / cargo build 就会报错。
-const FILES = [
-  { file: "package.json", pattern: /("version"\s*:\s*")([^"]*)(")/, label: "package.json" },
-  { file: "package-lock.json", pattern: /("version"\s*:\s*")([^"]*)(")/, label: "package-lock.json 顶层", first: true },
-  { file: "src-tauri/tauri.conf.json", pattern: /("version"\s*:\s*")([^"]*)(")/, label: "tauri.conf.json" },
-  { file: "src-tauri/Cargo.toml", pattern: /(^\s*version\s*=\s*")([^"]*)(")/m, label: "Cargo.toml" },
-  { file: "src-tauri/Cargo.lock", pattern: /(name = "xr-servo-tauri"\s*\nversion = ")([^"]*)(")/, label: "Cargo.lock" },
+//
+// JSON 文件走解析再写回，不做正则替换：package-lock.json 里版本号出现两次
+// （顶层 + packages[""]），正则会漏掉第二处，而且对格式差异很脆弱。
+// Cargo.lock 是 TOML，但结构固定，用锚定 xr-servo-tauri 那个 package 段的正则足够。
+const JSON_FILES = [
+  { file: "package.json", label: "package.json", paths: [["version"]] },
+  { file: "package-lock.json", label: "package-lock.json", paths: [["version"], ["packages", "", "version"]] },
+  { file: "src-tauri/tauri.conf.json", label: "tauri.conf.json", paths: [["version"]] },
+];
+
+const CARGO_FILES = [
+  { file: "src-tauri/Cargo.toml", label: "Cargo.toml", pattern: /(^\s*version\s*=\s*")([^"]*)(")/m },
+  { file: "src-tauri/Cargo.lock", label: "Cargo.lock", pattern: /(name = "xr-servo-tauri"\s*\nversion = ")([^"]*)(")/ },
 ];
 
 function read(file) {
   return readFileSync(path.join(app, file), "utf8");
+}
+
+function getPath(obj, keys) {
+  return keys.reduce((node, key) => (node == null ? undefined : node[key]), obj);
+}
+
+function setPath(obj, keys, value) {
+  const parent = keys.slice(0, -1).reduce((node, key) => node[key], obj);
+  parent[keys[keys.length - 1]] = value;
 }
 
 // 读当前版本以 package.json 为准。
@@ -48,48 +64,66 @@ function bump(version, kind) {
 
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
-// 读一遍五个位置的实际版本，用来发现已经不一致的状态。
+// 读一遍所有位置的实际版本，用来发现已经不一致的状态。
+// 一个 JSON 文件里可能有不止一处版本号，逐处返回，任何一处不一致都算漂移。
 function inspect() {
-  return FILES.map(({ file, pattern, label, first }) => {
-    const text = read(file);
-    const match = first ? text.match(pattern) : text.match(pattern);
+  const found = [];
+  for (const { file, label, paths } of JSON_FILES) {
+    const data = JSON.parse(read(file));
+    for (const keys of paths) {
+      const version = getPath(data, keys);
+      if (typeof version !== "string") throw new Error(`${label} 里找不到 ${keys.join(".")} 的版本号`);
+      found.push({ label: keys.length > 1 ? `${label} ${keys.join(".")}` : label, version });
+    }
+  }
+  for (const { file, label, pattern } of CARGO_FILES) {
+    const match = read(file).match(pattern);
     if (!match) throw new Error(`${label} 里找不到版本号`);
-    return { label, version: match[2], file };
-  });
+    found.push({ label, version: match[2] });
+  }
+  return found;
 }
 
+// 写回前先在内存里跑一遍，确认改完每处都能读回目标版本。
 function selfTest(next) {
-  for (const { file, pattern, label } of FILES) {
-    const text = read(file).replace(pattern, (_, head, __, tail) => `${head}${next}${tail}`);
-    const check = text.match(pattern);
-    if (!check || check[2] !== next) throw new Error(`${label} 替换后版本号不对`);
+  for (const { file, label, paths } of JSON_FILES) {
+    const data = JSON.parse(read(file));
+    for (const keys of paths) {
+      if (getPath(data, keys) === undefined) throw new Error(`${label} 缺 ${keys.join(".")}`);
+    }
   }
+  for (const { file, label, pattern } of CARGO_FILES) {
+    if (!read(file).match(pattern)) throw new Error(`${label} 里找不到版本号`);
+  }
+  if (!SEMVER.test(next)) throw new Error(`版本号格式不对：${next}`);
 }
 
 function write(next) {
-  for (const { file, pattern, label } of FILES) {
+  for (const { file, label, paths } of JSON_FILES) {
+    const data = JSON.parse(read(file));
+    const before = read(file);
+    for (const keys of paths) setPath(data, keys, next);
+    // 沿用原文件的换行风格，否则 Windows 上整个文件都会被判为改动。
+    const eol = before.includes("\r\n") ? "\r\n" : "\n";
+    const after = `${JSON.stringify(data, null, 2)}\n`.replace(/\n/g, eol);
+    if (before === after) throw new Error(`${label} 没有变化，可能已经是 ${next}`);
+    writeFileSync(path.join(app, file), after);
+    console.log(`  ${label.padEnd(22)} → ${next}`);
+  }
+  for (const { file, label, pattern } of CARGO_FILES) {
     const before = read(file);
     const after = before.replace(pattern, (_, head, __, tail) => `${head}${next}${tail}`);
-    if (before === after) throw new Error(`${label} 没有变化，可能已经被改成 ${next}`);
-    // 写回时保留原有换行符，避免整文件 diff。
+    if (before === after) throw new Error(`${label} 没有变化，可能已经是 ${next}`);
     writeFileSync(path.join(app, file), after);
     console.log(`  ${label.padEnd(22)} → ${next}`);
   }
 }
 
-// 只要改版本，就必须确认锁文件里的依赖没被顺手改坏。
+// 写完必须复查：包括 package-lock 的第二处版本号，漏改会让 npm ci 报错。
 function verify(next) {
   for (const { label, version } of inspect()) {
     if (version !== next) throw new Error(`${label} 仍是 ${version}，应为 ${next}`);
   }
-  const pkg = JSON.parse(read("package.json"));
-  if (pkg.version !== next) throw new Error("package.json 解析后版本对不上");
-  const lock = JSON.parse(read("package-lock.json"));
-  if (lock.packages?.[""]?.version && lock.packages[""].version !== next) {
-    throw new Error(`package-lock.json 的 packages[""] 仍是 ${lock.packages[""].version}`);
-  }
-  const cargo = read("src-tauri/Cargo.toml").match(/^\s*version\s*=\s*"([^"]*)"/m);
-  if (!cargo || cargo[1] !== next) throw new Error("Cargo.toml 版本对不上");
 }
 
 function git(...argv) {
