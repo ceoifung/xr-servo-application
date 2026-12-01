@@ -201,11 +201,30 @@ async function writeStore(store: string,key: string,value: unknown): Promise<voi
   });
 }
 
+// 订阅目录（catalog.json）里没有 capabilities，它由扩展的寄存器 role 在软件侧现算。
+// 少补这一步，首页展开 entry.capabilities 时就是 undefined，整棵树崩掉变白屏。
+// 三样都兜成空值：老版本存下来的数据也可能缺字段，读的时候同样要过一遍。
+function normalizeEntry(entry: Partial<CatalogEntry>): CatalogEntry {
+  return {
+    ...entry,
+    id: entry.id || "",
+    name: entry.name || "",
+    version: entry.version || "",
+    description: entry.description || "",
+    url: entry.url || "",
+    cover: entry.cover || "",
+    capabilities: Array.isArray(entry.capabilities) ? entry.capabilities : [],
+  } as CatalogEntry;
+}
+
 export async function loadLibrary(): Promise<LibraryState> {
   const db = await openDb();
-  const official = await readKv<CatalogEntry[]>("official", []);
-  const users = await readKv<UserSubscription[]>("users", []);
-  const local = await readKv<CatalogEntry[]>("local", []);
+  const official = (await readKv<CatalogEntry[]>("official", [])).map(normalizeEntry);
+  const users = (await readKv<UserSubscription[]>("users", [])).map((user) => ({
+    ...user,
+    entries: (Array.isArray(user?.entries) ? user.entries : []).map(normalizeEntry),
+  }));
+  const local = (await readKv<CatalogEntry[]>("local", [])).map(normalizeEntry);
   const packages = await requestToPromise(db.transaction("packages").objectStore("packages").getAll());
   const keys = await requestToPromise(db.transaction("packages").objectStore("packages").getAllKeys());
   const covers: Record<string, string> = {};
@@ -356,7 +375,7 @@ export async function downloadSubscription(url: string, onProgress?: (progress: 
     onProgress?.({ done: 0, total, name: "" });
     for (let index = 0; index < catalog.extensions.length; index += 1) {
       const raw = catalog.extensions[index];
-      const entry = { ...raw, url: resolveAgainst(url, raw.url), cover: resolveAgainst(url, raw.cover) };
+      const entry = normalizeEntry({ ...raw, url: resolveAgainst(url, raw.url), cover: resolveAgainst(url, raw.cover) });
       onProgress?.({ done: index, total, name: entry.name || entry.id });
       const source = await api.fetchText(entry.url);
       await cacheEntry(entry, source);

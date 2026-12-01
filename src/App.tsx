@@ -384,7 +384,10 @@ export function App() {
     [...remote, ...local.filter((entry) => !remote.some((model) => model.url === entry.url))],
     covers,
   );
-  const shownModels = shelf.filter((entry) => [entry.name, entry.description, modelText(entry.id, entry.description), ...entry.capabilities, ...entry.capabilities.map((item) => capabilityLabel(item))].join(" ").toLowerCase().includes(modelQuery.trim().toLowerCase()));
+  // capabilities 可能缺失（老数据、或订阅目录里没带），这里一律按空数组算，
+  // 否则展开 undefined 会让整个页面白屏。
+  const capabilitiesOf = (entry: CatalogEntry) => (Array.isArray(entry.capabilities) ? entry.capabilities : []);
+  const shownModels = shelf.filter((entry) => [entry.name, entry.description, modelText(entry.id, entry.description), ...capabilitiesOf(entry), ...capabilitiesOf(entry).map((item) => capabilityLabel(item))].join(" ").toLowerCase().includes(modelQuery.trim().toLowerCase()));
 
   return (
     <div className="shell">
@@ -514,7 +517,7 @@ export function App() {
                     <span className="body">
                       <h2>{entry.name}</h2>
                       <p>{modelText(entry.id, entry.description)}</p>
-                      <span className="chips">{entry.capabilities.map((item) => <i key={item}>{capabilityLabel(item)}</i>)}</span>
+                      <span className="chips">{capabilitiesOf(entry).map((item) => <i key={item}>{capabilityLabel(item)}</i>)}</span>
                     </span>
                   </button>
                 ))}

@@ -651,3 +651,16 @@ input[aria-invalid="true"] { box-shadow: inset 0 0 0 var(--focus-width) var(--da
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* 兜底错误页：只在界面崩掉时出现，样式要足够简，不能再依赖任何组件 */
+.crash { display: flex; align-items: center; justify-content: center; height: 100%; padding: var(--space-large); box-sizing: border-box; background: var(--bg); color: var(--ink); }
+.crash-box { width: 100%; max-width: 720px; max-height: 100%; overflow: auto; padding: var(--space-large); border: var(--line-width) solid var(--line); border-radius: var(--panel-radius); background: var(--surface); box-shadow: var(--menu-shadow); }
+.crash-box h1 { margin: 0 0 var(--space-small); font-size: 18px; font-weight: 600; }
+.crash-box p { margin: 0 0 var(--space-panel); color: var(--secondary); font-size: var(--font-body); }
+.crash-box pre { margin: 0 0 var(--space-panel); padding: var(--space-base); overflow: auto; border-radius: var(--radius-control); background: var(--fill); color: var(--danger); font-family: ui-monospace, Consolas, monospace; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; }
+.crash-box details { margin-bottom: var(--space-panel); }
+.crash-box summary { color: var(--secondary); cursor: pointer; font-size: var(--font-caption); }
+.crash-box details pre { margin-top: var(--space-small); color: var(--secondary); }
+.crash-actions { display: flex; gap: var(--space-small); }
+.crash-actions button { height: var(--control-height); padding: 0 var(--space-panel); border: 0; border-radius: var(--control-radius); background: var(--brand); color: #fff; cursor: pointer; font-size: var(--font-body); }
+.crash-actions button.secondary { border: var(--line-width) solid var(--control-line); background: var(--surface); color: var(--ink); }
