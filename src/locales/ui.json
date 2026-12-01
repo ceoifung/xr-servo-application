@@ -58,7 +58,6 @@
     "位置": "Position",
     "速度": "Speed",
     "加速度": "Acceleration",
-    "时间": "Time",
     "类型": "Type",
     "字节": "Bytes",
     "曲线": "Curve",
@@ -214,9 +213,6 @@
     "新 ID": "New ID",
     "设备 ID": "Device ID",
     "唯一 ID": "Unique ID",
-    "显示名称": "Display name",
-    "扩展版本": "Extension version",
-    "说明": "Description",
     "参数化 CRC": "Parameterized CRC",
     "标识 / 按钮名称": "ID / button name",
     "发送 / 响应指令码": "Send / response command",
@@ -547,7 +543,12 @@
     "串口功能需要在桌面应用里使用": "The serial port only works in the desktop app.",
     "扩展脚本执行超时": "The extension script timed out.",
     "已连接 {port}": "Connected to {port}",
-    "位置需要是 {hint}。": "Position must be {hint}."
+    "位置需要是 {hint}。": "Position must be {hint}.",
+    "界面出错了": "Something went wrong",
+    "程序本身还在运行，只是这个页面没能画出来。重载通常可以恢复。": "The app is still running; only this page failed to render. Reloading usually fixes it.",
+    "组件调用栈": "Component stack",
+    "重新载入": "Reload",
+    "时间": "Time"
   },
   "es": {
     "{count} 个型号_one": "{count} modelo",
@@ -608,7 +609,6 @@
     "位置": "Posición",
     "速度": "Velocidad",
     "加速度": "Aceleración",
-    "时间": "Tiempo",
     "类型": "Tipo",
     "字节": "Bytes",
     "曲线": "Curva",
@@ -764,9 +764,6 @@
     "新 ID": "Nuevo ID",
     "设备 ID": "ID de dispositivo",
     "唯一 ID": "ID único",
-    "显示名称": "Nombre visible",
-    "扩展版本": "Versión de la extensión",
-    "说明": "Descripción",
     "参数化 CRC": "CRC parametrizado",
     "标识 / 按钮名称": "ID / nombre del botón",
     "发送 / 响应指令码": "Comando de envío / respuesta",
@@ -1097,7 +1094,12 @@
     "串口功能需要在桌面应用里使用": "El puerto serie solo funciona en la aplicación de escritorio.",
     "扩展脚本执行超时": "El script de la extensión agotó el tiempo.",
     "已连接 {port}": "Conectado a {port}",
-    "位置需要是 {hint}。": "La posición debe ser {hint}."
+    "位置需要是 {hint}。": "La posición debe ser {hint}.",
+    "界面出错了": "Algo salió mal",
+    "程序本身还在运行，只是这个页面没能画出来。重载通常可以恢复。": "La aplicación sigue en marcha; solo esta página no pudo mostrarse. Recargar suele solucionarlo.",
+    "组件调用栈": "Pila de componentes",
+    "重新载入": "Recargar",
+    "时间": "Tiempo"
   },
   "ru": {
     "{count} 个型号_one": "{count} модель",
@@ -1158,7 +1160,6 @@
     "位置": "Положение",
     "速度": "Скорость",
     "加速度": "Ускорение",
-    "时间": "Время",
     "类型": "Тип",
     "字节": "Байты",
     "曲线": "График",
@@ -1314,9 +1315,6 @@
     "新 ID": "Новый ID",
     "设备 ID": "ID устройства",
     "唯一 ID": "Уникальный ID",
-    "显示名称": "Отображаемое имя",
-    "扩展版本": "Версия расширения",
-    "说明": "Описание",
     "参数化 CRC": "Параметризованный CRC",
     "标识 / 按钮名称": "ID / имя кнопки",
     "发送 / 响应指令码": "Команда отправки / ответа",
@@ -1647,7 +1645,12 @@
     "串口功能需要在桌面应用里使用": "Последовательный порт доступен только в настольной программе.",
     "扩展脚本执行超时": "Скрипт расширения не уложился в тайм-аут.",
     "已连接 {port}": "Подключено к {port}",
-    "位置需要是 {hint}。": "Положение должно быть {hint}."
+    "位置需要是 {hint}。": "Положение должно быть {hint}.",
+    "界面出错了": "Что-то пошло не так",
+    "程序本身还在运行，只是这个页面没能画出来。重载通常可以恢复。": "Приложение работает, не отрисовалась только эта страница. Обычно помогает перезагрузка.",
+    "组件调用栈": "Стек компонентов",
+    "重新载入": "Перезагрузить",
+    "时间": "Время"
   },
   "ja": {
     "{count} 个型号_one": "{count} モデル",
@@ -1708,7 +1711,6 @@
     "位置": "位置",
     "速度": "速度",
     "加速度": "加速度",
-    "时间": "時間",
     "类型": "型",
     "字节": "バイト",
     "曲线": "グラフ",
@@ -1864,9 +1866,6 @@
     "新 ID": "新しい ID",
     "设备 ID": "デバイス ID",
     "唯一 ID": "一意の ID",
-    "显示名称": "表示名",
-    "扩展版本": "拡張のバージョン",
-    "说明": "説明",
     "参数化 CRC": "パラメータ化 CRC",
     "标识 / 按钮名称": "ID / ボタン名",
     "发送 / 响应指令码": "送信 / 応答コマンド",
@@ -2197,6 +2196,11 @@
     "串口功能需要在桌面应用里使用": "シリアルポートはデスクトップアプリでのみ使えます",
     "扩展脚本执行超时": "拡張スクリプトがタイムアウトしました",
     "已连接 {port}": "{port} に接続しました",
-    "位置需要是 {hint}。": "位置は {hint} にしてください。"
+    "位置需要是 {hint}。": "位置は {hint} にしてください。",
+    "界面出错了": "画面の表示に失敗しました",
+    "程序本身还在运行，只是这个页面没能画出来。重载通常可以恢复。": "アプリ自体は動作中で、この画面だけを描画できませんでした。再読み込みで復帰するのが通常です。",
+    "组件调用栈": "コンポーネントスタック",
+    "重新载入": "再読み込み",
+    "时间": "時間"
   }
 }

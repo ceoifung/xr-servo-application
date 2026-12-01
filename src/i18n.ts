@@ -103,7 +103,13 @@ void i18n.use(initReactI18next).init({
   keySeparator: false,
   nsSeparator: false,
   interpolation: { escapeValue: false, prefix: "{", suffix: "}" },
-  parseMissingKeyHandler: (key) => key,
+  // 查不到译文时静默返回键本身，正是界面上中俄混排的来源：用户看到一片中文，
+  // 却不知道是缺译还是本来就这么写。开发环境直接抛错，逼着当场补；
+  // 打包版本仍然降级成可读的标记，不让整个界面因为缺一条文案就打不开。
+  parseMissingKeyHandler: (key) => {
+    if (import.meta.env.DEV) throw new Error(`缺译文：${key}（${currentLocale()}）`);
+    return key;
+  },
   returnNull: false,
 });
 

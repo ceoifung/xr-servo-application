@@ -545,4 +545,12 @@ export const rows = {
   "扩展脚本执行超时": ["The extension script timed out.","El script de la extensión agotó el tiempo.","Скрипт расширения не уложился в тайм-аут.","拡張スクリプトがタイムアウトしました"],
   "已连接 {port}": ["Connected to {port}","Conectado a {port}","Подключено к {port}","{port} に接続しました"],
   "位置需要是 {hint}。": ["Position must be {hint}.","La posición debe ser {hint}.","Положение должно быть {hint}.","位置は {hint} にしてください。"],
+  // 崩溃兜底页。这页在没有 ErrorBoundary 时正好是用户唯一能看到的界面，
+  // 之前是硬编码中文，外语用户看到白屏加一串中文，比白屏更糟。
+  "界面出错了": ["Something went wrong","Algo salió mal","Что-то пошло не так","画面の表示に失敗しました"],
+  "程序本身还在运行，只是这个页面没能画出来。重载通常可以恢复。": ["The app is still running; only this page failed to render. Reloading usually fixes it.","La aplicación sigue en marcha; solo esta página no pudo mostrarse. Recargar suele solucionarlo.","Приложение работает, не отрисовалась только эта страница. Обычно помогает перезагрузка.","アプリ自体は動作中で、この画面だけを描画できませんでした。再読み込みで復帰するのが通常です。"],
+  "组件调用栈": ["Component stack","Pila de componentes","Стек компонентов","コンポーネントスタック"],
+  "重新载入": ["Reload","Recargar","Перезагрузить","再読み込み"],
+  // 曲线的横轴。之前一直没进词表，外语界面上就显示「时间」两个字。
+  "时间": ["Time","Tiempo","Время","時間"],
 };

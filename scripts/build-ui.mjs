@@ -27,6 +27,11 @@ function pluralCategories() {
 
 for (const [key, values] of Object.entries(rows)) {
   if (values.length !== 4) throw new Error(`bad row: ${key}`);
+  // 每条译文都得有东西。空串或纯空白会让 t() 返回空，界面上就少一块文字，
+  // 比显示原文更难排查，所以直接拦在构建期。
+  values.forEach((value, index) => {
+    if (!String(value ?? "").trim()) problems.push(`译文为空：${key} → ${locales[index]}`);
+  });
   const placeholders = [...key.matchAll(/\{(\w+)\}/g)].map((match) => match[1]);
   for (const value of values) {
     // 每种语言的译文必须带齐原文的占位符，否则运行时会出现 {count} 原样露出。
@@ -54,6 +59,22 @@ const keys = (await readFile(new URL("./keys.txt", import.meta.url), "utf8"))
   .filter((line) => line && !line.startsWith("---"));
 const missing = keys.filter((key) => !ui.en[key]);
 if (missing.length) problems.push(...missing.map((key) => `keys.txt 里的键没有译文：${key}`));
+
+// 外语译文里残留中文，就是界面上中俄混排的直接来源。
+// 之前只靠人工在界面上发现，现在在构建期拦住。
+// 例外：日语里汉字是正文（位置、速度），不能算残留，所以 ja 不查。
+// 另外有些译文刻意保留中文标识符（代码示例、协议字段名），用 {zh} 包住表示「这里就该是中文」。
+const ZH = /[\u4e00-\u9fa5]/;
+const CJK_EXEMPT = /"[^"]*[\u4e00-\u9fa5][^"]*"|\/\/[^\n]*[\u4e00-\u9fa5][^\n]*/g;
+for (const [key, values] of Object.entries(rows)) {
+  values.forEach((value, index) => {
+    const locale = locales[index];
+    if (locale === "ja") return;
+    // 先把引号里的内容（代码示例、字段名）整体抹掉，再查剩余部分。
+    const stripped = String(value).replace(CJK_EXEMPT, "");
+    if (ZH.test(stripped)) problems.push(`译文残留中文：${locale} ${key} → ${value}`);
+  });
+}
 
 // 孤儿译文：代码里没人引用的键。复数变体由 i18next 按后缀索引，不算孤儿。
 const sourceFiles = [];
