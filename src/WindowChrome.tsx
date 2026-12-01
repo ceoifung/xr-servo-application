@@ -18,7 +18,7 @@ export function WindowChrome({ onError }: { onError: (message: string) => void }
 
   function act(action: "minimize" | "toggleMaximize" | "close" | "startDragging") {
     if (!desktop) return;
-    void getCurrentWindow()[action]().catch(() => onError("窗口操作未完成，请重试。"));
+    void getCurrentWindow()[action]().catch(() => onError(t("窗口操作未完成，请重试。")));
   }
 
   return <header className="window-bar" onMouseDown={(event) => {

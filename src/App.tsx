@@ -1,4 +1,4 @@
-import { localeNames, locales, modelText, t, useI18n } from "./i18n";
+import { capabilityLabel, lexicon, localeNames, locales, modelText, t, useI18n } from "./i18n";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { api, resolvePackageResources } from "./api";
 import { Select } from "./Select";
@@ -23,8 +23,9 @@ function summarize(changes: UpdateChange[]) {
   const text = changes.map((item) => {
     if (item.kind === "added") return t("新增 {name}", { name: item.name });
     if (item.kind === "removed") return t("移除 {name}", { name: item.name });
-    const match = item.detail.match(/^(.+) → (.+)$/);
-    return match ? `${item.name} ${t("{from} → {to}", { from: t(match[1]), to: t(match[2]) })}` : `${item.name} ${t(item.detail)}`;
+    // detail 里的版本号是用户数据：占位传进去，只翻中文骨架，版本号原样填回。
+    const detail = item.version ? t(item.detail, { version: item.version }) : t(item.detail);
+    return `${item.name} ${detail}`;
   }).join(t("、"));
   return text.length > 72 ? t("{count} 项变化", { count: changes.length }) : text;
 }
@@ -47,7 +48,8 @@ function hostedByOfficial(entries: CatalogEntry[]) {
 
 function DownloadDialog({ task }: { task: { label: string; done: number; total: number } }) {
   const ratio = task.total > 0 ? Math.min(100, Math.round((task.done / task.total) * 100)) : 0;
-  const title = task.label.startsWith("正在读取扩展") ? t("正在读取") : t("正在下载");
+  // label 已经是译文，前缀比较也要用译文，否则换语言后判断失效。
+  const title = task.label.startsWith(t("正在读取扩展")) ? t("正在读取") : t("正在下载");
   return (
     <div className="scrim">
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="progress-title">
@@ -81,7 +83,8 @@ export function App() {
   const packageInput = useRef<HTMLInputElement>(null);
 
   function showToast(text: string, tone?: "ok" | "bad" | "neutral") {
-    setToast({ id: ++toastSeq.current, text, tone: tone ?? (text.startsWith("已") ? "ok" : "bad") });
+    // 以前靠中文字面量 "已" 猜语气，换语言后就失效了。默认给中性，让调用方显式指定。
+    setToast({ id: ++toastSeq.current, text, tone: tone ?? "neutral" });
   }
 
   useEffect(() => {
@@ -116,10 +119,10 @@ export function App() {
 
   function reportDownload(event: DownloadProgress) {
     const label = !event.total || !event.name
-      ? "正在读取订阅。"
+      ? t("正在读取订阅。")
       : event.done >= event.total
-        ? `已下载到本程序：${event.name}（${event.total}/${event.total}）`
-        : `正在下载到本程序：${event.name}（${event.done + 1}/${event.total}）`;
+        ? t("已下载到本程序：{name}（{done}/{total}）", { name: event.name, done: event.total, total: event.total })
+        : t("正在下载到本程序：{name}（{done}/{total}）", { name: event.name, done: event.done + 1, total: event.total });
     setTask({ label, done: event.done, total: event.total });
   }
 
@@ -161,18 +164,18 @@ export function App() {
     if (!listed.script) return changes;
     const saved = await readPackage(url);
     if (saved && saved.source !== listed.script && !changes.some((item) => item.kind !== "removed")) {
-      return [...changes, { name: listed.entries[0]?.name || "这个型号", kind: "updated" as const, detail: "内容有变化" }];
+      return [...changes, { name: listed.entries[0]?.name || t("这个型号"), kind: "updated" as const, detail: "内容有变化" }];
     }
     return changes;
   }
 
   async function checkAppUpdates(announce: boolean) {
     const work = async () => {
-      if (announce) showToast("正在查看有没有新版本。", "neutral");
+      if (announce) showToast(t("正在查看有没有新版本。"), "neutral");
       const result = await checkAppUpdate();
       setAppUpdate(result.source);
       if (!announce) return;
-      showToast(result.message, result.source ? "neutral" : result.message === "已经是最新。" ? "ok" : "bad");
+      showToast(result.message, result.source ? "neutral" : result.message === t("已经是最新。") ? "ok" : "bad");
     };
     if (announce) await run(work);
     else await work();
@@ -180,7 +183,7 @@ export function App() {
 
   async function checkExtensionUpdates(announce: boolean) {
     const work = async () => {
-      if (announce) showToast("正在查看有没有新版本。", "neutral");
+      if (announce) showToast(t("正在查看有没有新版本。"), "neutral");
       const saved = await loadLibrary();
       let officialDiff: UpdateChange[] = [];
       try {
@@ -203,8 +206,8 @@ export function App() {
       setUserUpdates(nextUser);
       if (!announce) return;
       const count = officialDiff.length + Object.values(nextUser).reduce((sum, item) => sum + item.length, 0);
-      if (failed) showToast("有的订阅没有查看成功，仍使用保存在本地的型号。");
-      else showToast(count === 0 ? "已经是最新。" : "舵机扩展可以更新。", count === 0 ? "ok" : "neutral");
+      if (failed) showToast(t("有的订阅没有查看成功，仍使用保存在本地的型号。"));
+      else showToast(count === 0 ? t("已经是最新。") : t("舵机扩展可以更新。"), count === 0 ? "ok" : "neutral");
     };
     if (announce) await run(work);
     else await work();
@@ -212,16 +215,16 @@ export function App() {
 
   async function downloadApp() {
     if (!appUpdate) {
-      showToast("还没有可下载的安装包。");
+      showToast(t("还没有可下载的安装包。"));
       return;
     }
     await run(async () => {
       try {
-        showToast("正在下载安装包，请不要关闭软件。", "neutral");
-        await appUpdate.install((percent) => setTask({ label: "软件下载进度", done: percent, total: 100 }));
-        setTask({ label: "正在安装新版本", done: 100, total: 100 });
+        showToast(t("正在下载安装包，请不要关闭软件。"), "neutral");
+        await appUpdate.install((percent) => setTask({ label: t("软件下载进度"), done: percent, total: 100 }));
+        setTask({ label: t("正在安装新版本"), done: 100, total: 100 });
         setAppUpdate(null);
-        showToast("新版本已安装，正在重新启动。", "ok");
+        showToast(t("新版本已安装，正在重新启动。"), "ok");
         await restartApp();
       } catch (error) {
         showToast(explain(error));
@@ -235,7 +238,7 @@ export function App() {
     if (!appUpdate) return;
     try {
       await api.openExternal(releasePage(appUpdate.version));
-      showToast("已打开更新说明。", "ok");
+      showToast(t("已打开更新说明。"), "ok");
     } catch (error) {
       showToast(explain(error));
     }
@@ -245,7 +248,7 @@ export function App() {
     await run(async () => {
       try {
         await pullSubscription(OFFICIAL_CATALOG, "official");
-        showToast("已更新舵机扩展。", "ok");
+        showToast(t("已更新舵机扩展。"), "ok");
       } catch (error) {
         showToast(explain(error));
       }
@@ -256,7 +259,7 @@ export function App() {
     await run(async () => {
       try {
         await pullSubscription(url, "user");
-        showToast("已更新舵机扩展。", "ok");
+        showToast(t("已更新舵机扩展。"), "ok");
       } catch (error) {
         showToast(explain(error));
       }
@@ -270,7 +273,7 @@ export function App() {
         for (const subscription of users) {
           if ((userUpdates[subscription.url] || []).length > 0) await pullSubscription(subscription.url, "user");
         }
-        showToast("已更新舵机扩展。", "ok");
+        showToast(t("已更新舵机扩展。"), "ok");
       } catch (error) {
         showToast(explain(error));
       }
@@ -310,22 +313,22 @@ export function App() {
   async function subscribe() {
     const url = draftUrl.trim();
     if (!/^https?:\/\/\S+$/.test(url)) {
-      showToast("这不是一个有效地址。检查后再订阅。");
+      showToast(t("这不是一个有效地址。检查后再订阅。"));
       return;
     }
     if (url === OFFICIAL_CATALOG) {
-      showToast("这是官方订阅，不能重复添加。");
+      showToast(t("这是官方订阅，不能重复添加。"));
       return;
     }
     if (users.some((item) => item.url === url)) {
-      showToast("这个订阅已经添加过了。");
+      showToast(t("这个订阅已经添加过了。"));
       return;
     }
     await run(async () => {
       try {
         const entries = await pullSubscription(url, "user");
         setDraftUrl("");
-        showToast(`已下载 ${entries.length} 个型号。`, "ok");
+        showToast(t("已下载 {count} 个型号。", { count: entries.length }), "ok");
       } catch (error) {
         showToast(explain(error));
       }
@@ -340,17 +343,17 @@ export function App() {
     await saveUsers(next);
     const library = await loadLibrary();
     applyLibrary(official, next, library.covers, library.local);
-    showToast(removed.length > 0 ? "已取消订阅，并删除了只属于它的扩展。" : "已取消订阅。这些型号仍被其他订阅使用，所以保留在本程序里。", "ok");
+    showToast(removed.length > 0 ? t("已取消订阅，并删除了只属于它的扩展。") : t("已取消订阅。这些型号仍被其他订阅使用，所以保留在本程序里。"), "ok");
   }
 
   async function importPackage(file: File) {
     await run(async () => {
-      setTask({ label: "正在读取扩展包。", done: 0, total: 0 });
+      setTask({ label: t("正在读取扩展包。"), done: 0, total: 0 });
       try {
         await importLocalPackage(file);
         const library = await loadLibrary();
         applyLibrary(library.official, library.users, library.covers, library.local);
-        showToast("已从本地加载。回到舵机页可以打开它。", "ok");
+        showToast(t("已从本地加载。回到舵机页可以打开它。"), "ok");
       } catch (error) {
         showToast(explain(error));
       }
@@ -363,13 +366,13 @@ export function App() {
     await saveLocal(next);
     const library = await loadLibrary();
     applyLibrary(official, users, library.covers, next);
-    showToast("已移除本地扩展。", "ok");
+    showToast(t("已移除本地扩展。"), "ok");
   }
 
   async function exportPackage(entry: CatalogEntry) {
     try {
       await exportLocalPackage(entry);
-      showToast("已导出扩展包。", "ok");
+      showToast(t("已导出扩展包。"), "ok");
     } catch (error) {
       showToast(explain(error));
     }
@@ -381,13 +384,13 @@ export function App() {
     [...remote, ...local.filter((entry) => !remote.some((model) => model.url === entry.url))],
     covers,
   );
-  const shownModels = shelf.filter((entry) => [entry.name, entry.description, modelText(entry.id, entry.description), ...entry.capabilities, ...entry.capabilities.map((item) => t(item))].join(" ").toLowerCase().includes(modelQuery.trim().toLowerCase()));
+  const shownModels = shelf.filter((entry) => [entry.name, entry.description, modelText(entry.id, entry.description), ...entry.capabilities, ...entry.capabilities.map((item) => capabilityLabel(item))].join(" ").toLowerCase().includes(modelQuery.trim().toLowerCase()));
 
   return (
     <div className="shell">
       <WindowChrome onError={showToast} />
       {toast && <div className={`toast ${toast.tone}`} role="status" key={toast.id}>{t(toast.text)}</div>}
-      {task && (task.label !== "软件下载进度"
+      {task && (task.label !== t("软件下载进度")
         ? <DownloadDialog task={task} />
         : (
           <div className="scrim">
@@ -434,7 +437,7 @@ export function App() {
                 <button type="button" className="text repo-link" onClick={() => void api.openExternal(SERVO_SDK_REPO)}><GithubMark />{t("贡献驱动")}</button>
               </div>
               <p className="locked-url">{OFFICIAL_CATALOG}</p>
-              {official.length > 0 && <p className="note">{official.length} {t("个型号")}</p>}
+              {official.length > 0 && <p className="note">{t("{count} 个型号", { count: official.length })}</p>}
               {officialUpdates.length > 0 && <p className="note warn">{t("有更新：")}{summarize(officialUpdates)}</p>}
               {officialUpdates.length > 0 && <div className="row"><button className="primary" disabled={working} onClick={() => void updateOfficial()}>{t("更新")}</button></div>}
             </section>
@@ -485,7 +488,7 @@ export function App() {
                   <li key={item.url}>
                     <span>{item.name}</span>
                     <span className="sub-actions">
-                      <button type="button" className="text" onClick={() => void readPackage(item.url).then(saved=>{if(!saved?.project){showToast("这个手写扩展没有项目配置，仍可直接导入使用。", "neutral");return;}setEditor({project:saved.project,assets:saved.assets||{},updatedAt:""});}).catch(e=>showToast(explain(e)))}>{t("编辑")}</button>
+                      <button type="button" className="text" onClick={() => void readPackage(item.url).then(saved=>{if(!saved?.project){showToast(t("这个手写扩展没有项目配置，仍可直接导入使用。"), "neutral");return;}setEditor({project:saved.project,assets:saved.assets||{},updatedAt:""});}).catch(e=>showToast(explain(e)))}>{t("编辑")}</button>
                       <button type="button" className="text" onClick={() => void exportPackage(item)}>{t("导出")}</button>
                       <button type="button" className="text" onClick={() => void removeLocal(item.url)}>{t("移除")}</button>
                     </span>
@@ -496,7 +499,7 @@ export function App() {
           </div>
         ) : (
           <div className="stage">
-            <div className="library-head"><div><h1>{t("舵机型号")}</h1><p>{t("选择型号进入调试工作台")}<span className="library-count">{shelf.length} {t("个型号")}</span></p></div><input type="search" aria-label={t("搜索舵机型号")} placeholder={t("搜索型号或功能")} value={modelQuery} onChange={(event) => setModelQuery(event.target.value)} /></div>
+            <div className="library-head"><div><h1>{t("舵机型号")}</h1><p>{t("选择型号进入调试工作台")}<span className="library-count">{t("{count} 个型号", { count: shelf.length })}</span></p></div><input type="search" aria-label={t("搜索舵机型号")} placeholder={t("搜索型号或功能")} value={modelQuery} onChange={(event) => setModelQuery(event.target.value)} /></div>
             {shelf.length === 0 ? (
               <div className="empty">
                 <strong>{t("还没有型号")}</strong>
@@ -511,7 +514,7 @@ export function App() {
                     <span className="body">
                       <h2>{entry.name}</h2>
                       <p>{modelText(entry.id, entry.description)}</p>
-                      <span className="chips">{entry.capabilities.map((item) => <i key={item}>{t(item)}</i>)}</span>
+                      <span className="chips">{entry.capabilities.map((item) => <i key={item}>{capabilityLabel(item)}</i>)}</span>
                     </span>
                   </button>
                 ))}
@@ -565,7 +568,7 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
   const canWrite = canAct && !broadcast && selected !== null;
   const positionValid = positionText.trim() !== "" && Number.isInteger(Number(positionText))
     && Number(positionText) >= info.motion.min && Number(positionText) <= info.motion.max;
-  const positionHint = `${info.motion.min} 到 ${info.motion.max} 之间的整数`;
+  const positionHint = t("{min} 到 {max} 之间的整数", { min: info.motion.min, max: info.motion.max });
   function clearFeedback() {
     feedbackVersion.current += 1;
     pendingWrites.current.clear();
@@ -593,7 +596,7 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
   function setSendMode(nextBroadcast: boolean) {
     if (nextBroadcast === broadcast) return;
     if (!nextBroadcast && selected === null) {
-      onMessage("先在左侧选择一个舵机，再使用单播。");
+      onMessage(t("先在左侧选择一个舵机，再使用单播。"));
       return;
     }
     stopLiveMove();
@@ -691,7 +694,7 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
         if (stop) return;
         setRows(values);
         setParamReadError("");
-      }).catch((error) => { if (!stop) setParamReadError(`参数读取失败：${explain(error)}`); })
+      }).catch((error) => { if (!stop) setParamReadError(t("参数读取失败：{detail}", { detail: explain(error) })); })
         .finally(() => { reading = false; });
     };
     pull();
@@ -705,15 +708,15 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
 
   async function act(action: string, extra?: { baud?: number; newId?: number; position?: number }) {
     if (!connected || connectionRequest.current) {
-      onMessage("连接串口后再执行指令。");
+      onMessage(t("连接串口后再执行指令。"));
       return;
     }
     if (targetId === null) {
-      onMessage("先在列表里选择一个舵机，或改成广播");
+      onMessage(t("先在列表里选择一个舵机，或改成广播"));
       return;
     }
     if (action === "move" && !positionValid) {
-      onMessage(`位置需要是 ${positionHint}。`);
+      onMessage(t("位置需要是 {hint}。", { hint: positionHint }));
       return;
     }
     try {
@@ -775,13 +778,13 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
     const byAddress = new Map(rows.map((row) => [row.address, row]));
     const query = paramQuery.trim().toLowerCase();
     return info.registers.filter((register) => (!onlyWritable || register.access === "rw")
-      && (!query || register.name.toLowerCase().includes(query) || t(register.name).toLowerCase().includes(query) || String(register.address).includes(query)
+      && (!query || register.name.toLowerCase().includes(query) || lexicon(register, register.name).toLowerCase().includes(query) || String(register.address).includes(query)
         || `0x${register.address.toString(16)}`.includes(query)))
       .map((register) => ({ register, value: byAddress.get(register.address) }));
   }, [info.registers, rows, paramQuery, onlyWritable]);
 
   const buttons = commandButtons(info);
-  const moveLabel = buttons.find((item) => item.id === "move")?.label || "转到";
+  const moveLabel = buttons.find((item) => item.id === "move")?.label || t("转到");
   const motionButtons = buttons.filter((item) => item.group === "motion" && item.id !== "move" && !item.input);
   const configButtons = buttons.filter((item) => item.group !== "motion" && !item.input);
   const inputButtons = buttons.filter((item) => item.input);
@@ -789,23 +792,23 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
 
   async function writeRow(address: number) {
     if (!canWrite || connectionRequest.current) {
-      onMessage("连接串口后选择一个舵机，再写入参数。");
+      onMessage(t("连接串口后选择一个舵机，再写入参数。"));
       return;
     }
     const text = drafts[address] ?? "";
     const number = Number(text);
     if (pendingWrites.current.has(address)) return;
     if (text.trim() === "" || !Number.isFinite(number)) {
-      setWriteStatus((prev) => ({ ...prev, [address]: { tone: "bad", text: "请输入有效数值。" } }));
+      setWriteStatus((prev) => ({ ...prev, [address]: { tone: "bad", text: t("请输入有效数值。") } }));
       return;
     }
     const version = feedbackVersion.current;
     pendingWrites.current.add(address);
-    setWriteStatus((prev) => ({ ...prev, [address]: { tone: "pending", text: "正在写入…" } }));
+    setWriteStatus((prev) => ({ ...prev, [address]: { tone: "pending", text: t("写入中…") } }));
     try {
       await api.writeRegister(selected, address, number);
       if (version !== feedbackVersion.current) return;
-      setWriteStatus((prev) => ({ ...prev, [address]: { tone: "ok", text: "已写入" } }));
+      setWriteStatus((prev) => ({ ...prev, [address]: { tone: "ok", text: t("已写入") } }));
       setDrafts((prev) => {
         if (prev[address] !== text) return prev;
         const next = { ...prev };
@@ -821,7 +824,7 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
 
   function submitId() {
     if (!Number.isInteger(newId) || newId < 0 || newId > (info.apiVersion === 2 ? 4294967295 : 253)) {
-      onMessage(`ID 需要在 0 到 ${info.apiVersion === 2 ? 4294967295 : 253} 之间`);
+      onMessage(t("ID 需要在 0 到 {max} 之间", { max: info.apiVersion === 2 ? 4294967295 : 253 }));
       return;
     }
     void act("setId");
@@ -953,7 +956,7 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                       <div className="ctl actions">
                         {info.operations.move && <button type="button" className="primary" disabled={!canAct || !positionValid} onClick={() => void act("move")}>{t(moveLabel)}</button>}
                         {motionButtons.map((item) => (
-                          <button type="button" key={item.id} className="secondary" disabled={!canAct} onClick={() => void act(item.id)}>{t(item.label)}</button>
+                          <button type="button" key={item.id} className="secondary" disabled={!canAct} onClick={() => void act(item.id)}>{lexicon(item, item.label)}</button>
                         ))}
                       </div>
                     </div>
@@ -986,14 +989,14 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                         ) : (
                           <Select className="baud-input" label={t("波特率")} value={nextBaud} options={info.baudrates.map((item) => ({ value: item, label: String(item) }))} onChange={(value) => setNextBaud(Number(value))} />
                         )}
-                        <button type="button" className="secondary" disabled={!canAct} onClick={() => item.input === "id" ? submitId() : void act(item.id)}>{t(item.label)}</button>
+                        <button type="button" className="secondary" disabled={!canAct} onClick={() => item.input === "id" ? submitId() : void act(item.id)}>{lexicon(item, item.label)}</button>
                       </label>
                     ))}
                   </div>
                   {configButtons.length > 0 && (
                     <div className="config-actions">
                       {configButtons.map((item) => (
-                        <button type="button" key={item.id} className="secondary" disabled={!canAct} onClick={() => void act(item.id)}>{t(item.label)}</button>
+                        <button type="button" key={item.id} className="secondary" disabled={!canAct} onClick={() => void act(item.id)}>{lexicon(item, item.label)}</button>
                       ))}
                     </div>
                   )}
@@ -1025,11 +1028,11 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                     const invalid = edited && (text.trim() === "" || !Number.isFinite(Number(text)));
                     const status = writeStatus[register.address];
                     const writing = status?.tone === "pending";
-                    const feedback = status?.text || (invalid ? "请输入有效数值。" : edited ? "待写入" : "");
+                    const feedback = status?.text || (invalid ? t("请输入有效数值。") : edited ? t("待写入") : "");
                     return (
                       <tr key={register.address} className={edited ? "param-row edited" : "param-row"}>
                         <td>{register.address}</td>
-                        <td>{t(register.name)}</td>
+                        <td>{lexicon(register, register.name)}</td>
                         <td>{register.area}</td>
                         <td>{writable ? t("读写") : t("只读")}</td>
                         <td>{register.size}</td>
@@ -1038,7 +1041,7 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                           {writable ? (
                             <div className="write-cell">
                               <div className="write-pair">
-                                <input aria-label={t("写入{name}", { name: t(register.name) })} inputMode="decimal" placeholder={shown || t("目标值")} disabled={writing}
+                                <input aria-label={t("写入{name}", { name: lexicon(register, register.name) })} inputMode="decimal" placeholder={shown || t("目标值")} disabled={writing}
                                   aria-invalid={invalid} aria-describedby={feedback ? `write-status-${register.address}` : undefined}
                                   value={text} onChange={(event) => {
                                     setDrafts((prev) => ({ ...prev, [register.address]: event.target.value }));
@@ -1077,9 +1080,9 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                       const details = resourceDetails(item.url);
                       return (
                         <li key={item.url}>
-                          <button type="button" className="resource-link" onClick={() => void api.openExternal(item.url).catch((error) => onMessage(`无法打开${item.name}。${explain(error)}`))}>
+                          <button type="button" className="resource-link" onClick={() => void api.openExternal(item.url).catch((error) => onMessage(t("无法打开{name}。{detail}", { name: item.name, detail: explain(error) })))}>
                             <span className="resource-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 3H6v18h12V7Zm0 0v4h4M9 12h6M9 16h6" /></svg></span>
-                            <span className="resource-copy"><strong>{t(item.name)}</strong><small><span className="resource-kind">{t(details.kind)}</span><span className="resource-filename" title={item.url}>{details.filename}</span></small></span>
+                            <span className="resource-copy"><strong>{lexicon(item, item.name)}</strong><small><span className="resource-kind">{t(details.kind)}</span><span className="resource-filename" title={item.url}>{details.filename}</span></small></span>
                             <span className="resource-action">{details.download ? t("下载") : t("打开")}<svg viewBox="0 0 20 20" aria-hidden="true">{details.download ? <path d="M10 3v10m-4-4 4 4 4-4M4 15v2h12v-2" /> : <path d="M11 4h5v5M16 4l-8 8M8 4H4v12h12v-4" />}</svg></span>
                           </button>
                         </li>
@@ -1132,7 +1135,7 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
       } else {
         await api.connect(port, baud);
         setConnected(true);
-        onMessage(`已连接 ${port}`);
+        onMessage(t("已连接 {port}", { port }));
       }
     } catch (error) {
       onMessage(explain(error));
@@ -1164,13 +1167,13 @@ function lastValues(history: TelemetryHistory) {
 
 function commandButtons(info: ExtensionInfo) {
   if (info.buttons && info.buttons.length > 0) return info.buttons;
-  const buttons: { id: string; group: string; label: string; input?: string }[] = [];
-  if (info.operations.torqueOn) buttons.push({ id: "torqueOn", group: "motion", label: "使能扭矩" });
-  if (info.operations.torqueOff) buttons.push({ id: "torqueOff", group: "motion", label: "释放扭矩" });
-  if (info.operations.setCenter) buttons.push({ id: "setCenter", group: "config", label: "设置中值" });
-  if (info.operations.setId) buttons.push({ id: "setId", group: "config", label: "修改 ID", input: "id" });
-  if (info.operations.setBaud) buttons.push({ id: "setBaud", group: "config", label: "修改波特率", input: "baud" });
-  if (info.operations.factoryReset) buttons.push({ id: "factoryReset", group: "config", label: "恢复出厂" });
+  const buttons: { id: string; group: string; label: string; key?: string; input?: string }[] = [];
+  if (info.operations.torqueOn) buttons.push({ id: "torqueOn", group: "motion", label: t("使能扭矩"), key: "btn.torqueOn" });
+  if (info.operations.torqueOff) buttons.push({ id: "torqueOff", group: "motion", label: t("释放扭矩"), key: "btn.torqueOff" });
+  if (info.operations.setCenter) buttons.push({ id: "setCenter", group: "config", label: t("设置中值"), key: "btn.setCenter" });
+  if (info.operations.setId) buttons.push({ id: "setId", group: "config", label: t("修改 ID"), key: "btn.setId", input: "id" });
+  if (info.operations.setBaud) buttons.push({ id: "setBaud", group: "config", label: t("修改波特率"), key: "btn.setBaud", input: "baud" });
+  if (info.operations.factoryReset) buttons.push({ id: "factoryReset", group: "config", label: t("恢复出厂"), key: "btn.factoryReset" });
   for (const item of info.extraActions ?? []) buttons.push({ id: `extra:${item.id}`, group: "config", label: item.label });
   return buttons;
 }
@@ -1201,20 +1204,21 @@ function resourceDetails(url: string) {
     try { filename = decodeURIComponent(basename); } catch { /* Keep the original filename if it is not URI encoded. */ }
     const extension = filename.match(/\.([a-z0-9]+)$/i)?.[1].toLowerCase() || "";
     const download = ["zip", "7z", "rar", "gz", "tar", "xrpkg"].includes(extension);
-    const kind = download ? `${extension.toUpperCase()} 压缩包` : extension === "pdf" ? "PDF 文档" : extension && extension !== "html" ? `${extension.toUpperCase()} 文件` : "在线资源";
+    const kind = download ? t("{ext} 压缩包", { ext: extension.toUpperCase() }) : extension === "pdf" ? t("PDF 文档") : extension && extension !== "html" ? t("{ext} 文件", { ext: extension.toUpperCase() }) : t("在线资源");
     return { filename: extension ? filename : parsed.hostname, kind, download };
   } catch {
-    return { filename: url, kind: "在线资源", download: false };
+    return { filename: url, kind: t("在线资源"), download: false };
   }
 }
 
 function explain(error: unknown) {
   const text = String(error).replace(/^Error:\s*/, "");
-  if (text.includes("串口功能需要在桌面应用")) return "串口只能在桌面应用里使用。请打开安装好的程序再连接。";
-  if (text.includes("目录请求失败") || text.includes("订阅请求失败") || text.includes("Failed to fetch") || text.includes("NetworkError") || text.includes("Load failed")) return "订阅没有加载出来。检查网络后点检查更新。";
-  if (text.includes("扩展请求失败")) return "这个型号没有打开。检查地址后再试。";
-  if (text.includes("HTTP")) return "没有连上。检查网络或串口后再试。";
-  if (text.length > 120) return "没有完成。检查连接后再试。";
+  // 这里的 includes 匹配的是 API 层抛出的固定中文标识，不能翻；只翻返回给用户的那句话。
+  if (text.includes("串口功能需要在桌面应用")) return t("串口只能在桌面应用里使用。请打开安装好的程序再连接。");
+  if (text.includes("目录请求失败") || text.includes("订阅请求失败") || text.includes("Failed to fetch") || text.includes("NetworkError") || text.includes("Load failed")) return t("订阅没有加载出来。检查网络后点检查更新。");
+  if (text.includes("扩展请求失败")) return t("这个型号没有打开。检查地址后再试。");
+  if (text.includes("HTTP")) return t("没有连上。检查网络或串口后再试。");
+  if (text.length > 120) return t("没有完成。检查连接后再试。");
   return text;
 }
 

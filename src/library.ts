@@ -1,6 +1,7 @@
 import { decodePackage, downloadPackage, type ExtensionPackage } from "./extension-package";
 import type { ExtensionProject } from "./extension-project";
 import { api } from "./api";
+import { t } from "./i18n";
 import type { Catalog, CatalogEntry, ExtensionInfo } from "./types";
 
 export const OFFICIAL_CATALOG = "https://ceoifung.github.io/servo_sdk/extensions/catalog.json";
@@ -61,12 +62,12 @@ function rustTarget() {
 }
 
 async function fetchUpdateManifest() {
-  let lastError = "没有取到软件版本清单。";
+  let lastError = t("没有取到软件版本清单。");
   for (const endpoint of UPDATE_ENDPOINTS) {
     try {
       const response = await fetch(endpoint, { cache: "no-store" });
       if (!response.ok) {
-        lastError = `版本清单返回 ${response.status}。`;
+        lastError = t("版本清单返回 {status}。", { status: response.status });
         continue;
       }
       return await response.json() as {
@@ -75,7 +76,7 @@ async function fetchUpdateManifest() {
         platforms?: Record<string, { url?: string }>;
       };
     } catch {
-      lastError = "版本清单没有下载成功。";
+      lastError = t("版本清单没有下载成功。");
     }
   }
   throw new Error(lastError);
@@ -107,7 +108,7 @@ export async function checkAppUpdate(): Promise<UpdateCheck> {
   const { check } = await import("@tauri-apps/plugin-updater");
   try {
     const update = await check();
-    if (!update) return { source: null, message: "已经是最新。" };
+    if (!update) return { source: null, message: t("已经是最新。") };
     return {
       source: {
         version: update.version.replace(/^v/, ""),
@@ -128,14 +129,14 @@ export async function checkAppUpdate(): Promise<UpdateCheck> {
           });
         },
       },
-      message: `软件可以更新到 ${update.version}。`,
+      message: t("软件可以更新到 {version}。", { version: update.version }),
     };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     if (/could not fetch|update endpoint|timed out|dns|connect/i.test(detail)) {
-      return { source: null, message: "版本清单没有取到，检查网络后再试。" };
+      return { source: null, message: t("版本清单没有取到，检查网络后再试。") };
     }
-    return { source: null, message: `软件更新没有完成：${detail}` };
+    return { source: null, message: t("软件更新没有完成：{detail}", { detail }) };
   }
 }
 
@@ -195,7 +196,7 @@ async function writeStore(store: string,key: string,value: unknown): Promise<voi
   await new Promise<void>((resolve,reject)=>{
     const tx=db.transaction(store,"readwrite");
     tx.oncomplete=()=>{db.close();resolve();};
-    tx.onerror=tx.onabort=()=>{db.close();reject(tx.error || new Error("本地存储未完成"));};
+    tx.onerror=tx.onabort=()=>{db.close();reject(tx.error || new Error(t("本地存储未完成")));};
     tx.objectStore(store).put(value,key);
   });
 }
@@ -292,6 +293,8 @@ export interface UpdateChange {
   name: string;
   kind: "added" | "updated" | "removed";
   detail: string;
+  /** detail 里的 {version} 占位要填的版本号。 */
+  version?: string;
 }
 
 export interface SubscriptionListing {
@@ -305,8 +308,13 @@ export function diffCatalog(local: CatalogEntry[], remote: CatalogEntry[]): Upda
   const remoteIds = new Set(remote.map((item) => item.id));
   for (const item of remote) {
     const previous = localById.get(item.id);
+    // detail 会被 App 的 summarize() 再交给 t() 翻译，所以这里给中文原文即可。
+    // 版本号是用户数据，用 {version} 占位并另存一份，翻译时原样填回去。
     if (!previous) changes.push({ name: item.name, kind: "added", detail: "新型号" });
-    else if (previous.version !== item.version) changes.push({ name: item.name, kind: "updated", detail: `${previous.version || "旧版本"} → ${item.version || "新版本"}` });
+    else if (previous.version !== item.version) {
+      const detail = previous.version && item.version ? "{version} → {version}" : previous.version ? "{version} → 新版本" : "旧版本 → {version}";
+      changes.push({ name: item.name, kind: "updated", detail, version: item.version || previous.version });
+    }
   }
   for (const item of local) {
     if (!remoteIds.has(item.id)) changes.push({ name: item.name, kind: "removed", detail: "将从列表移除" });
@@ -323,15 +331,15 @@ export async function listSubscription(url: string): Promise<SubscriptionListing
       entries: catalog.extensions.map((raw) => ({ ...raw, url: resolveAgainst(url, raw.url), cover: resolveAgainst(url, raw.cover) })),
     };
   }
-  if (!text.includes("getInfo")) throw new Error("这不是一个订阅地址。");
+  if (!text.includes("getInfo")) throw new Error(t("这不是一个订阅地址。"));
   const info = await api.inspectExtension(text);
   return {
     script: text,
     entries: [{
       id: info.id || url,
-      name: info.name || "自定义型号",
+      name: info.name || t("自定义型号"),
       version: info.version || "",
-      description: info.description || "自己订阅的型号",
+      description: info.description || t("自己订阅的型号"),
       url,
       cover: resolveAgainst(url, info.cover || ""),
       capabilities: [],
@@ -357,14 +365,14 @@ export async function downloadSubscription(url: string, onProgress?: (progress: 
     }
     return entries;
   }
-  if (!text.includes("getInfo")) throw new Error("这不是一个订阅地址。");
-  onProgress?.({ done: 0, total: 1, name: "扩展" });
+  if (!text.includes("getInfo")) throw new Error(t("这不是一个订阅地址。"));
+  onProgress?.({ done: 0, total: 1, name: t("扩展") });
   const info = await api.inspectExtension(text);
   const entry: CatalogEntry = {
     id: info.id || url,
-    name: info.name || "自定义型号",
+    name: info.name || t("自定义型号"),
     version: info.version || "",
-    description: info.description || "自己订阅的型号",
+    description: info.description || t("自己订阅的型号"),
     url,
     cover: resolveAgainst(url, info.cover || ""),
     capabilities: [],
@@ -379,13 +387,15 @@ export function withLocalCovers(entries: CatalogEntry[], covers: Record<string, 
   return entries.map((entry) => ({ ...entry, cover: covers[entry.url] || entry.cover }));
 }
 
+// 能力标签存的是 role 名（position/speed/…），显示时才由 capabilityLabel() 翻成当前语言。
+// 以前这里映射成中文、App 再反查回去，多绕一层而且两边容易改漏。
 const ROLE_LABEL: Record<string, string> = {
-  position: "位置",
-  speed: "速度",
-  torque: "扭矩",
-  voltage: "电压",
-  temperature: "温度",
-  current: "电流",
+  position: "position",
+  speed: "speed",
+  torque: "torque",
+  voltage: "voltage",
+  temperature: "temperature",
+  current: "current",
 };
 
 function bytesToDataUrl(bytes: Uint8Array, mime: string) {
@@ -405,12 +415,12 @@ function dataUrlToBytes(dataUrl: string) {
 
 function entryFromInfo(info: ExtensionInfo, url: string, cover: string): CatalogEntry {
   const capabilities = info.registers.map((item) => ROLE_LABEL[item.role]).filter((item, index, list): item is string => Boolean(item) && list.indexOf(item) === index);
-  if (info.operations.setCenter) capabilities.push("中值");
+  if (info.operations.setCenter) capabilities.push("center");
   return {
     id: info.id || url,
-    name: info.name || "本地型号",
+    name: info.name || t("本地型号"),
     version: info.version || "",
-    description: info.description || "从本地扩展包加载，用于调试。",
+    description: info.description || t("从本地扩展包加载，用于调试。"),
     url,
     cover,
     capabilities,
@@ -422,7 +432,7 @@ export async function importLocalPackage(file: File): Promise<CatalogEntry> {
     ? {source:await file.text(),assets:{}}
     : decodePackage(new Uint8Array(await file.arrayBuffer()), __APP_VERSION__);
   const info = await api.inspectExtension(pkg.source);
-  if(pkg.manifest && (info.apiVersion !== pkg.manifest.apiVersion || info.id !== pkg.manifest.id || info.version !== pkg.manifest.version)) throw new Error('脚本信息与扩展包清单不一致');
+  if(pkg.manifest && (info.apiVersion !== pkg.manifest.apiVersion || info.id !== pkg.manifest.id || info.version !== pkg.manifest.version)) throw new Error(t("脚本信息与扩展包清单不一致"));
   let cover='';
   const imageName=Object.keys(pkg.assets).find(path=>/^cover\.(png|jpe?g|webp)$/i.test(path.split('/').pop() || ''));
   if(imageName) cover=bytesToDataUrl(pkg.assets[imageName], imageName.endsWith('.png')?'image/png':imageName.endsWith('.webp')?'image/webp':'image/jpeg');
@@ -436,7 +446,7 @@ export async function importLocalPackage(file: File): Promise<CatalogEntry> {
 
 export async function exportLocalPackage(entry: CatalogEntry): Promise<void> {
   const saved=await readPackage(entry.url);
-  if(!saved)throw new Error('本地没有这个扩展包。');
+  if(!saved)throw new Error(t('本地没有这个扩展包。'));
   const assets={...saved.assets};
   if(saved.cover.startsWith('data:') && !Object.keys(assets).some(path=>/^cover\./.test(path))) {
     const name=saved.cover.startsWith('data:image/webp')?'cover.webp':saved.cover.startsWith('data:image/jpeg')?'cover.jpg':'cover.png';

@@ -111,7 +111,7 @@ export function Select({ label, value, options, onChange, disabled = false, clas
       aria-expanded={open} aria-controls={open ? id : undefined} aria-activedescendant={open ? `${id}-${active}` : undefined}
       className={`select-trigger ${className}`} disabled={disabled} onKeyDown={keyDown}
       onBlur={() => setOpen(false)} onClick={() => open ? setOpen(false) : show()}>
-      <span>{t(options[selected]?.label || "请选择")}</span>
+      <span>{options[selected]?.label ? t(options[selected].label) : t("请选择")}</span>
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6 3.5 3.5L11.5 6" /></svg>
     </button>
     {open && placement && createPortal(

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { t } from "./i18n";
 import type { ActionResult, Catalog, ExtensionInfo, RegisterValue, Sample } from "./types";
 
 function desktopApp() {
@@ -9,12 +10,12 @@ async function inApp<T>(command: string, args?: Record<string, unknown>): Promis
   if (desktopApp()) return invoke<T>(command, args);
   if (command === "fetch_catalog" && typeof args?.url === "string") {
     const response = await fetch(args.url, { cache: "no-store" });
-    if (!response.ok) throw new Error(`目录请求失败：HTTP ${response.status}`);
+    if (!response.ok) throw new Error(t("目录请求失败：HTTP {status}", { status: response.status }));
     return response.json() as Promise<T>;
   }
   if (command === "load_extension" && typeof args?.url === "string") {
     const response = await fetch(args.url, { cache: "no-store" });
-    if (!response.ok) throw new Error(`扩展请求失败：HTTP ${response.status}`);
+    if (!response.ok) throw new Error(t("扩展请求失败：HTTP {status}", { status: response.status }));
     return await installSource(await response.text(), args.url) as T;
   }
   if (command === "install_extension" && typeof args?.source === "string" && typeof args.url === "string") {
@@ -39,13 +40,13 @@ async function inApp<T>(command: string, args?: Record<string, unknown>): Promis
   }
   if (command === "list_ports") return [] as T;
   if (command === "disconnect") return undefined as T;
-  throw new Error("串口功能需要在桌面应用里使用");
+  throw new Error(t("串口功能需要在桌面应用里使用"));
 }
 
 function workerCall(args: Record<string, unknown>): Promise<unknown> {
   return new Promise((resolve,reject) => {
     const worker=new Worker(new URL('./extension-worker.ts',import.meta.url),{type:'module'});
-    const timer=setTimeout(()=>{worker.terminate();reject(new Error('扩展脚本执行超时'));},3000);
+    const timer=setTimeout(()=>{worker.terminate();reject(new Error(t("扩展脚本执行超时")));},3000);
     const finish=()=>{clearTimeout(timer);worker.terminate();};
     worker.onmessage=event=>{finish();if(event.data.error)reject(new Error(event.data.error));else resolve(event.data.info ?? event.data.result);};
     worker.onerror=event=>{finish();reject(new Error(event.message));};worker.postMessage(args);
@@ -81,7 +82,7 @@ export const api = {
   fetchCatalog: (url: string) => inApp<Catalog>("fetch_catalog", { url }),
   fetchText: async (url: string) => {
     const response = await fetch(url, { cache: "no-store" });
-    if (!response.ok) throw new Error(`订阅请求失败：HTTP ${response.status}`);
+    if (!response.ok) throw new Error(t("订阅请求失败：HTTP {status}", { status: response.status }));
     return response.text();
   },
   loadExtension: (url: string) => inApp<ExtensionInfo>("load_extension", { url }),

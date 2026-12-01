@@ -16,7 +16,6 @@ steps 支持 request、delay、baud；request 可指定 address、value 或 from
 一行代表一次接收到的数据块。可测试半帧、粘包、噪声、错误 ID 和错误校验。测试仅计算字节，不连接串口。
 下载
 下载失败 {url}：HTTP {status}
-下载软件
 不支持扩展 API {version}，请升级软件
 不支持的字节长度 {size}
 个型号
@@ -115,7 +114,6 @@ steps 支持 request、delay、baud；request 可指定 address、value 或 from
 扩展初始化失败：{detail}
 扩展工作台
 扩展显式定义校验；自定义函数抛错时直接报告错误。覆盖区间按未转义完整帧的字节偏移计算。
-扩展有更新
 扩展没有实现 {name}
 扩展结果无法读取：{detail}
 扩展脚本执行失败：{detail}

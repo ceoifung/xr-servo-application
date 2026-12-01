@@ -1,13 +1,30 @@
 /* Shared generated extension runtime: no browser APIs, serial access or host CRC. */
-function createXrExtension(project, hooks) {
+// messages 由宿主（compileProject）按界面语言翻好注入，模板里用 %s 占位。
+// 没注入时退回中文原文，直接跑运行时也不会崩。
+const DEFAULT_MESSAGES = {
+  bytesArray: '字节必须为 0–255 的整数数组',
+  hexByte: '十六进制字节无效：%s',
+  fieldOverflow: '字段数值超出 %s 字节范围：%s',
+  noRegister: '没有寄存器 %s',
+  noCommand: '没有定义指令 %s',
+  checksumMismatch: '校验失败',
+  deviceError: '设备返回错误 %s',
+};
+// 用 replace 而不是自己拼，是为了让非拉丁语言的语序也能正确落位。
+const fill = (template, ...args) => {
+  let i = 0;
+  return String(template).replace(/%s/g, () => (i < args.length ? String(args[i++]) : '%s'));
+};
+function createXrExtension(project, hooks, messages) {
   const p = project;
+  const M = { ...DEFAULT_MESSAGES, ...(messages || {}) };
   const bytes = (value) => {
-    if (!Array.isArray(value) || value.some(n => !Number.isInteger(n) || n < 0 || n > 255)) throw Error('字节必须为 0–255 的整数数组');
+    if (!Array.isArray(value) || value.some(n => !Number.isInteger(n) || n < 0 || n > 255)) throw Error(M.bytesArray);
     return value;
   };
-  const hex = s => bytes(s.trim() ? s.trim().split(/[\s,]+/).map(n => { if (!/^(?:0x)?[a-f\d]{1,2}$/i.test(n)) throw Error('十六进制字节无效：' + n); return parseInt(n.replace(/^0x/i, ''), 16); }) : []);
+  const hex = s => bytes(s.trim() ? s.trim().split(/[\s,]+/).map(n => { if (!/^(?:0x)?[a-f\d]{1,2}$/i.test(n)) throw Error(fill(M.hexByte, n)); return parseInt(n.replace(/^0x/i, ''), 16); }) : []);
   function pack(n, width, endian) {
-    if (!Number.isSafeInteger(n) || width < 1 || width > 6 || n < 0 || n >= Math.pow(256, width)) throw Error('字段数值超出 ' + width + ' 字节范围：' + n);
+    if (!Number.isSafeInteger(n) || width < 1 || width > 6 || n < 0 || n >= Math.pow(256, width)) throw Error(fill(M.fieldOverflow, width, n));
     const a = []; for (let i = 0; i < width; i++) { a.push(n % 256); n = Math.floor(n / 256); }
     return endian === 'big' ? a.reverse() : a;
   }
@@ -75,12 +92,12 @@ function createXrExtension(project, hooks) {
     for(let i=0;i<body.length;i++) { let b=body[i]; if (b===p.escape.byte) { if (i+1===body.length) break; b=body[++i] ^ p.escape.xor; } out.push(b);ends.push(i+1); }
     return {body:out,ends};
   }
-  const register = address => { const r=p.registers.find(r=>r.address===address); if(!r) throw Error('没有寄存器 '+address); return r; };
+  const register = address => { const r=p.registers.find(r=>r.address===address); if(!r) throw Error(fill(M.noRegister, address)); return r; };
   const action = operation => p.actions.find(a=>a.id===operation.replace(/^extra:/,''));
   function encode(request) {
     if (hooks.encode) return hooks.encode(request);
     const {operation,args}=request;
-    const a=action(operation); if(!a) throw Error('没有定义指令 '+operation);
+    const a=action(operation); if(!a) throw Error(fill(M.noCommand, operation));
     let data=hex(a.data || '');
     let r;
     if (operation==='readRegister' || operation==='writeRegister') r=register(args.address);
@@ -145,10 +162,10 @@ function createXrExtension(project, hooks) {
       else fields[f.kind]=f.kind==='data' ? part : unpack(part,f.endian || p.endian);
       offset+=size;
     }
-    if(checkOffset>=0) { const actual=check(checksumSpan(frame,checkOffset),context);if(actual.length!==expected.length || actual.some((b,i)=>b!==expected[i])) return {status:'discard',consumed,error:'校验失败'}; }
+    if(checkOffset>=0) { const actual=check(checksumSpan(frame,checkOffset),context);if(actual.length!==expected.length || actual.some((b,i)=>b!==expected[i])) return {status:'discard',consumed,error:M.checksumMismatch}; }
     const matched=(fields.id===undefined || fields.id===context.id) && (!p.rx.matchCommand || fields.command===undefined || fields.command===context.command) && (!p.rx.matchAddress || fields.address===undefined || fields.address===context.address);
     if(!matched) return {status:'frame',consumed,matched:false,value:null};
-    if(fields.status) return {status:'frame',consumed,error:'设备返回错误 '+fields.status};
+    if(fields.status) return {status:'frame',consumed,error:fill(M.deviceError, fields.status)};
     const value=context.operation==='readRegister' ? numeric(fields.data || [],context.register,false) : context.operation==='ping' ? true : null;
     return {status:'frame',consumed,matched:true,value};
   }

@@ -20,6 +20,8 @@ export interface GaugeSpec {
 
 export interface RegisterDef {
   address: number;
+  // 翻译键的后半段，例如 position。改显示名时它不变，译文才不会丢。
+  id?: string;
   name: string;
   area: string;
   access: string;
@@ -77,9 +79,9 @@ export interface ExtensionInfo {
     setBaud?: { address: number; encode: string; apply: string } | null;
     factoryReset?: ByteWrite | null;
   };
-  resources: { name: string; url: string }[];
-  extraActions: { id: string; label: string }[];
-  buttons?: { id: string; group: string; label: string; input?: string }[];
+  resources: { name: string; url: string; key?: string }[];
+  extraActions: { id: string; label: string; key?: string }[];
+  buttons?: { id: string; group: string; label: string; key?: string; input?: string }[];
 }
 
 export interface RegisterValue {

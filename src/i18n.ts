@@ -20,7 +20,8 @@ export const localeNames: Record<Locale, string> = {
 
 const htmlLang: Record<Locale, string> = { zh: "zh-CN", en: "en", es: "es", ru: "ru", ja: "ja" };
 
-type Glossary = { strings?: Record<string, string>; models?: Record<string, { description?: string }> };
+// models 里一个型号说明现在是直接给字符串（旧格式是 { description }），两种都认。
+type Glossary = { strings?: Record<string, string>; models?: Record<string, string | { description?: string }> };
 type Vars = Record<string, string | number>;
 
 const bundled: Record<Exclude<Locale, "zh">, Glossary> = {
@@ -51,9 +52,23 @@ function storedGlossary(locale: Exclude<Locale, "zh">): Glossary | null {
 function sdkBundle(glossary: Glossary) {
   const resources: Record<string, string> = { ...(glossary.strings || {}) };
   for (const [id, model] of Object.entries(glossary.models || {})) {
-    if (model.description) resources[`model.${id}`] = model.description;
+    const description = typeof model === "string" ? model : model?.description;
+    if (description) resources[`model.${id}`] = description;
   }
   return resources;
+}
+
+// 扩展里同一句中文可能既出现在公共词表（btn.move）又出现在寄存器词表（reg.move），
+// 两处措辞不一定一样。所以遇到带 key/id 的条目时优先用它自己的键，原文只作兜底。
+export function lexicon(entry: { key?: string; id?: string }, text: string) {
+  const key = entry.key || (entry.id ? `reg.${entry.id}` : "");
+  return key ? t(key) === key ? t(text) : t(key) : t(text);
+}
+
+// 首页能力标签现在直接存 role 名（position/center/…），可能来自扩展，也可能来自应用自己。
+const capabilityRoles = new Set(["position", "speed", "torque", "voltage", "temperature", "current", "center"]);
+export function capabilityLabel(text: string) {
+  return capabilityRoles.has(text) ? t(`cap.${text}`) : t(text);
 }
 
 const resources = Object.fromEntries(locales.map((locale) => [locale, {
@@ -149,6 +164,8 @@ function currentLocale(): Locale {
 export function t(text: string, vars?: Vars) {
   if (!text) return text;
   let key = text;
+  // 调用方显式给了占位值就以它为准，不再回头用正则从中文骨架里抠变量——
+  // 否则像 "1.2.0 → 2.0.0" 这种版本号会被当成分隔符拆开，再去翻译版本号本身。
   let values = vars;
   if (!vars) {
     for (const pattern of patterns) {
@@ -158,9 +175,18 @@ export function t(text: string, vars?: Vars) {
       values = Object.fromEntries(pattern.names.map((name, index) => [name, match[index + 1]]));
       break;
     }
+  } else {
+    key = text;
   }
-  const translated = i18n.t(key, { ...values, ns: ["app", "sdk"], defaultValue: key });
+  // 带 count 的键要交给 i18next 选复数形式（{key}_one / {key}_other / {key}_many …）。
+  // 以前 count 只当普通插值变量传进去，所以英文永远显示 "1 models"。
+  const plural = values?.count !== undefined && numeric(values.count) ? { count: Number(values.count) } : {};
+  const translated = i18n.t(key, { ...values, ...plural, ns: ["app", "sdk"], defaultValue: key });
   return format(translated, values);
+}
+
+function numeric(value: string | number) {
+  return typeof value === "number" || /^-?\d+$/.test(String(value));
 }
 
 function format(template: string, vars?: Vars) {
@@ -184,7 +210,7 @@ export function useI18n() {
   const { i18n: instance } = useTranslation();
   const language = instance.resolvedLanguage || instance.language;
   const locale = locales.includes(language as Locale) ? language as Locale : "zh";
-  return { locale, setLocale, t, modelText };
+  return { locale, setLocale, t, modelText, lexicon };
 }
 
 export async function refreshGlossary(next: Locale = currentLocale()) {
