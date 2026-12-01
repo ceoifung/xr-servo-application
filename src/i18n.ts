@@ -72,10 +72,19 @@ export function lexicon(entry: { key?: string; id?: string }, text: string) {
 
 // 首页能力标签存的是 role 名（position/center/…），可能来自扩展，也可能来自应用自己。
 // 译文在 sdk 词表的 cap.* 里，四门语言都齐；键是运行时拼的，所以走 translate() 而不是受键名约束的 t()。
-// 认不出来的值（老数据里存的是中文）原样交给 translate() 兜底，能命中就翻，命中不了就显示原文。
+//
+// 但 0.2.2 及更早存进 IndexedDB 的能力值是中文（当时 ROLE_LABEL 直接映射成中文），
+// 这些老数据升级后还在，只认 role 名的话会在外语界面上原样显示中文。
+// 所以先把中文反查回 role，认不出来的原样交给 translate()：能命中词表就翻，命中不了就显示原文。
+const capabilityAliases: Record<string, string> = {
+  位置: "position", 速度: "speed", 扭矩: "torque",
+  电压: "voltage", 温度: "temperature", 电流: "current",
+  中值: "center", 负载: "torque", // 目录里 d029 用「负载」，实际对应 torque
+};
 const capabilityRoles = new Set(["position", "speed", "torque", "voltage", "temperature", "current", "center"]);
 export function capabilityLabel(text: string) {
-  return translate(capabilityRoles.has(text) ? `cap.${text}` : text);
+  const role = capabilityRoles.has(text) ? text : capabilityAliases[text];
+  return translate(role ? `cap.${role}` : text);
 }
 
 const resources = Object.fromEntries(locales.map((locale) => [locale, {
