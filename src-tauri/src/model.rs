@@ -77,6 +77,8 @@ pub struct ExtensionInfo {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiButton {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     pub id: String,
     pub group: String,
     pub label: String,
@@ -129,6 +131,10 @@ pub struct MotionSpec {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterDef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     pub address: u32,
     pub name: String,
     #[serde(default)]
@@ -267,6 +273,8 @@ pub struct BaudOp {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtraAction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     pub id: String,
     pub label: String,
     #[serde(default)]
@@ -276,6 +284,8 @@ pub struct ExtraAction {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResourceLink {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     pub name: String,
     pub url: String,
 }
@@ -285,7 +295,7 @@ pub struct ResourceLink {
 pub struct RegisterValue {
     pub address: u32,
     pub value: Option<f64>,
-    pub error: Option<String>,
+    pub error: Option<crate::error::Fault>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -301,7 +311,7 @@ pub struct Sample {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionResult {
-    pub message: String,
+    pub message: crate::error::Fault,
     pub switched_baud: Option<u32>,
 }
 

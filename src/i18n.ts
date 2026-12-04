@@ -1,209 +1,226 @@
-import i18n from "i18next";
+import { createInstance } from "i18next";
 import { initReactI18next, useTranslation } from "react-i18next";
-import { OFFICIAL_CATALOG } from "./library";
+import { locales, localeNames, matchLocale, detectLocale, readStorage, writeStorage, type Locale } from "./i18n/config";
+import { isGlossary, sdkBundle, type Glossary } from "./i18n/glossary";
+import { isErrorMessage } from "./errors";
+export { locales, localeNames, type Locale } from "./i18n/config";
+import zhCN from "./locales/app/zh-CN.json";
+import en from "./locales/app/en.json";
+import es from "./locales/app/es.json";
+import ru from "./locales/app/ru.json";
+import ja from "./locales/app/ja.json";
+import zhSdk from "./locales/sdk/zh-CN.json";
 import enSdk from "./locales/sdk/en.json";
 import esSdk from "./locales/sdk/es.json";
 import ruSdk from "./locales/sdk/ru.json";
 import jaSdk from "./locales/sdk/ja.json";
-import enUi from "./locales/ui/en.json";
 
-export const locales = ["zh", "en", "es", "ru", "ja"] as const;
-export type Locale = (typeof locales)[number];
+export const i18n = createInstance();
 
-export const localeNames: Record<Locale, string> = {
-  zh: "中文",
-  en: "English",
-  es: "Español",
-  ru: "Русский",
-  ja: "日本語",
-};
+// UI copy uses stable keys in locales/app/<BCP 47>.json.
+// Product glossary (registers, buttons, capabilities, model descriptions) uses locales/sdk.
+// Names a person typed are shown as stored and are not passed to t().
 
-const htmlLang: Record<Locale, string> = { zh: "zh-CN", en: "en", es: "es", ru: "ru", ja: "ja" };
+type Catalog = typeof zhCN;
+type Leaves<T, Prefix extends string = ""> = T extends string
+  ? never
+  : {
+      [K in keyof T & string]: T[K] extends Record<string, unknown>
+        ? Leaves<T[K], `${Prefix}${K}.`>
+        : `${Prefix}${K}`;
+    }[keyof T & string];
+type PluralSuffix = "_zero" | "_one" | "_two" | "_few" | "_many" | "_other";
+type AppLeaf = Leaves<Catalog>;
+export type AppKey = AppLeaf extends infer Key
+  ? Key extends `${infer Base}${PluralSuffix}`
+    ? Key | Base
+    : Key extends string
+      ? Key
+      : never
+  : never;
 
-// models 里一个型号说明现在是直接给字符串（旧格式是 { description }），两种都认。
-type Glossary = { strings?: Record<string, string>; models?: Record<string, string | { description?: string }> };
-type Vars = Record<string, string | number>;
+export type Vars = Record<string, string | number>;
 
-// locales/ui/ 下的文件自动收集，加一门语言只要往里放个 <代码>.json，
-// 不用再改这个文件里的 import 清单——少一处会忘记同步的地方。
-// 桌面应用要能离线用，所以仍然是打包进去的静态资源，不是运行时去网上取。
-const uiFiles = import.meta.glob<Record<string, string>>("./locales/ui/*.json", { eager: true, import: "default" });
-const uiText = Object.fromEntries(
-  Object.entries(uiFiles).map(([file, content]) => [file.replace(/^.*\/(\w+)\.json$/, "$1"), content]),
-) as Record<Exclude<Locale, "zh">, Record<string, string>>;
-
-const bundled: Record<Exclude<Locale, "zh">, Glossary> = {
+const bundledSdk: Record<Locale, Glossary> = {
+  "zh-CN": zhSdk,
   en: enSdk,
   es: esSdk,
   ru: ruSdk,
   ja: jaSdk,
 };
-const storage = typeof localStorage === "undefined" ? null : localStorage;
 
-function storedLocale(): Locale {
-  const value = storage?.getItem("xr-locale");
-  return locales.includes(value as Locale) ? value as Locale : "zh";
+function normalize(language: string | undefined): Locale {
+  return matchLocale(language) ?? "zh-CN";
 }
 
-function storedGlossary(locale: Exclude<Locale, "zh">): Glossary | null {
-  const raw = storage?.getItem(`xr-glossary-${locale}`);
+function storedLocale(): Locale {
+  return detectLocale(readStorage("xr-locale"), typeof navigator === "undefined" ? [] : navigator.languages);
+}
+
+function storedGlossary(locale: Locale): Glossary | null {
+  const raw = readStorage(`xr-glossary-${locale}`);
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as Glossary;
-    return parsed?.strings ? parsed : null;
+    const parsed: unknown = JSON.parse(raw);
+    return isGlossary(parsed) ? parsed : null;
   } catch {
     return null;
   }
 }
 
-function sdkBundle(glossary: Glossary) {
-  const resources: Record<string, string> = { ...(glossary.strings || {}) };
-  for (const [id, model] of Object.entries(glossary.models || {})) {
-    const description = typeof model === "string" ? model : model?.description;
-    if (description) resources[`model.${id}`] = description;
-  }
-  return resources;
-}
-
-// 扩展里同一句中文可能既出现在公共词表（btn.move）又出现在寄存器词表（reg.move），
-// 两处措辞不一定一样。所以遇到带 key/id 的条目时优先用它自己的键，原文只作兜底。
-export function lexicon(entry: { key?: string; id?: string }, text: string) {
-  const key = entry.key || (entry.id ? `reg.${entry.id}` : "");
-  return key ? t(key) === key ? t(text) : t(key) : t(text);
-}
-
-// 首页能力标签存的是 role 名（position/center/…），可能来自扩展，也可能来自应用自己。
-// 译文在 sdk 词表的 cap.* 里，四门语言都齐；键是运行时拼的，所以走 translate() 而不是受键名约束的 t()。
-//
-// 但 0.2.2 及更早存进 IndexedDB 的能力值是中文（当时 ROLE_LABEL 直接映射成中文），
-// 这些老数据升级后还在，只认 role 名的话会在外语界面上原样显示中文。
-// 所以先把中文反查回 role，认不出来的原样交给 translate()：能命中词表就翻，命中不了就显示原文。
-const capabilityAliases: Record<string, string> = {
-  位置: "position", 速度: "speed", 扭矩: "torque",
-  电压: "voltage", 温度: "temperature", 电流: "current",
-  中值: "center", 负载: "torque", // 目录里 d029 用「负载」，实际对应 torque
-};
-const capabilityRoles = new Set(["position", "speed", "torque", "voltage", "temperature", "current", "center"]);
-export function capabilityLabel(text: string) {
-  const role = capabilityRoles.has(text) ? text : capabilityAliases[text];
-  return translate(role ? `cap.${role}` : text);
-}
-
 const resources = Object.fromEntries(locales.map((locale) => [locale, {
-  app: locale === "zh" ? {} : uiText[locale],
-  sdk: locale === "zh" ? {} : sdkBundle(storedGlossary(locale) || bundled[locale]),
-}])) as Record<Locale, { app: Record<string, string>; sdk: Record<string, string> }>;
+  app: { "zh-CN": zhCN, en, es, ru, ja }[locale],
+  sdk: sdkBundle(bundledSdk[locale]),
+}])) as Record<Locale, { app: Catalog; sdk: ReturnType<typeof sdkBundle> }>;
 
 void i18n.use(initReactI18next).init({
   resources,
   lng: storedLocale(),
-  fallbackLng: "zh",
+  fallbackLng: "zh-CN",
   supportedLngs: [...locales],
+  load: "currentOnly",
+  initAsync: false,
   ns: ["app", "sdk"],
   defaultNS: "app",
-  fallbackNS: "sdk",
-  keySeparator: false,
-  nsSeparator: false,
-  interpolation: { escapeValue: false, prefix: "{", suffix: "}" },
-  // 查不到时不抛错、不静默，交给上层统一处理：界面文案缺译文由构建期拦，
-  // 运行时看到的就是原文。抛错会误伤用户自己的数据（型号名、按钮名），
-  // 那些本来就不该出现在词表里。
-  parseMissingKeyHandler: (key) => key,
+  interpolation: { escapeValue: false },
   returnNull: false,
+  returnEmptyString: false,
+  react: { useSuspense: false, bindI18nStore: "added removed" },
 });
 
+for (const locale of locales) {
+  if (locale === "zh-CN") continue;
+  const stored = storedGlossary(locale);
+  if (stored) i18n.addResourceBundle(locale, "sdk", sdkBundle(stored), true, true);
+}
+
 function currentLocale(): Locale {
-  const language = i18n.resolvedLanguage || i18n.language;
-  return locales.includes(language as Locale) ? language as Locale : "zh";
+  return normalize(i18n.resolvedLanguage || i18n.language);
 }
 
-// ── 三类字符串，混在一起是 i18n 出问题的根源 ──────────────────────────
-//
-// 1. 界面文案：源码里写死的，必须每门语言都有译文。
-//    键是编译期字面量，用 t()；写错或漏加，tsc 直接报错。
-//
-// 2. 运行时文案：错误信息、扩展脚本回调里拼出来的句子。
-//    静态列不出全集，不能要求进词表。用 t() 传 string 变量，查得到就翻，查不到原样返回。
-//
-// 3. 用户数据：型号名、按钮名、寄存器名。
-//    这些是用户自己起的，任何语言下都该原样显示，绝不能翻。用 raw()，不要传进 t()。
-//
-// 第 3 类以前也走 t()，结果「我的舵机」这种名字被当成缺译去查词表，
-// 查不到又原样显示，看着像翻译坏了，其实根本没有该翻的东西。
-// en 是基准语言：新增文案先补 en，其余语言按同一套键补齐。
-// 键全集从 en 的 json 推出来，加一条文案不用改任何类型定义。
-export type UiKey = keyof typeof enUi;
-
-// 写死的文案必须是词表里的键：写错或漏翻，tsc 直接报错，不用等界面上看见中文混排。
-// 但同样叫 t() 的还有第 2 类——运行时拼出来的文本，静态无法枚举。
-// 用条件类型区分：
-//   K 是具体字面量  → 必须是 UiKey
-//   K 是宽泛 string → 放行（确实来自运行时）
-// 这样组件里那些 label:string 的 prop 不用一个个改类型，链条不会一路往下传。
-type KeyArg<K extends string> = string extends K ? string : K extends UiKey ? K : never;
-
-export function t<K extends string>(text: KeyArg<K>, vars?: Vars): string {
-  return translate(text, vars);
+export function t(key: AppKey, vars?: Vars): string {
+  if (!key) return "";
+  // Variables are interpolation data, never i18next configuration from an extension.
+  const text = vars ? i18n.t(key, { replace: vars, ...(typeof vars.count === "number" ? { count: vars.count } : {}) }) : i18n.t(key);
+  return typeof text === "string" ? text : key;
 }
 
-// 用户数据专用：明确表示「不要翻译」。
-// 调用点写成 raw(name) 一眼能看出意图，也不会被误加进词表检查。
-export function raw(text: string): string {
-  return text;
-}
+export class AppError extends Error {
+  readonly messageKey: AppKey;
+  readonly vars?: Vars;
 
-function translate(text: string, vars?: Vars): string {
-  if (!text) return text;
-  // 带 count 的键要交给 i18next 选复数形式（{key}_one / {key}_other / {key}_many …）。
-  // 以前 count 只当普通插值变量传进去，所以英文永远显示 "1 models"。
-  const plural = vars?.count !== undefined && numeric(vars.count) ? { count: Number(vars.count) } : {};
-  const translated = i18n.t(text, { ...vars, ...plural, ns: ["app", "sdk"], defaultValue: text });
-  return format(translated, vars);
-}
-
-function numeric(value: string | number) {
-  return typeof value === "number" || /^-?\d+$/.test(String(value));
-}
-
-function format(template: string, vars?: Vars) {
-  if (!vars) return template;
-  return template.replace(/\{(\w+)\}/g, (token, name) => (vars[name] === undefined ? token : String(vars[name])));
-}
-
-export function modelText(id: string, description: string) {
-  if (currentLocale() === "zh") return description;
-  return i18n.t(`model.${id}`, { ns: "sdk", defaultValue: description });
-}
-
-export function setLocale(next: Locale) {
-  storage?.setItem("xr-locale", next);
-  if (typeof document !== "undefined") document.documentElement.lang = htmlLang[next];
-  void i18n.changeLanguage(next);
-  if (next !== "zh") void refreshGlossary(next);
-}
-
-export function useI18n() {
-  const { i18n: instance } = useTranslation();
-  const language = instance.resolvedLanguage || instance.language;
-  const locale = locales.includes(language as Locale) ? language as Locale : "zh";
-  return { locale, setLocale, t, modelText, lexicon };
-}
-
-export async function refreshGlossary(next: Locale = currentLocale()) {
-  if (next === "zh") return;
-  try {
-    const response = await fetch(OFFICIAL_CATALOG.replace(/catalog\.json(\?.*)?$/, `locales/${next}.json`), { cache: "no-store" });
-    if (!response.ok) return;
-    const data = await response.json() as Glossary;
-    if (!data?.strings) return;
-    storage?.setItem(`xr-glossary-${next}`, JSON.stringify(data));
-    i18n.addResourceBundle(next, "sdk", sdkBundle(data), true, true);
-  } catch {
-    /* The bundled glossary remains available offline. */
+  constructor(messageKey: AppKey, vars?: Vars) {
+    super(messageKey);
+    this.name = "AppError";
+    this.messageKey = messageKey;
+    this.vars = vars;
   }
 }
 
+export function errorText(error: unknown): string {
+  if (error instanceof AppError) return t(error.messageKey, error.vars);
+  if (isErrorMessage(error)) {
+    // Third parties cannot inject namespaces, return objects, or display arbitrary keys.
+    if (!error.code.includes(":") && i18n.exists(error.code, { ns: "app", lng: "zh-CN" })) {
+      const template = i18n.getResource("zh-CN", "app", error.code);
+      if (typeof template === "string" && [...template.matchAll(/{{-?\s*([^},\s]+)/g)].every(match => match[1] in error.params)) {
+        return t(error.code as AppKey, error.params);
+      }
+    }
+    return t("errors.extensionReported");
+  }
+  const text = error instanceof Error ? error.message : String(error);
+  const cleaned = text.replace(/^Error:\s*/, "");
+  if (/Failed to fetch|NetworkError|Load failed|ECONN|ENOTFOUND|timed out/i.test(cleaned)) return t("library.networkFailed");
+  return t("errors.internal");
+}
+
+export function listFormat(items: Iterable<string>): string {
+  const list = [...items].filter((item) => item !== "");
+  if (list.length === 0) return "";
+  return new Intl.ListFormat(currentLocale(), { type: "unit", style: "short" }).format(list);
+}
+
+export function labelText(value: string): string {
+  if (!value || !i18n.exists(value)) return value;
+  return i18n.t(value);
+}
+
+const capabilityAliases: Record<string, string> = {
+  位置: "position",
+  速度: "speed",
+  扭矩: "torque",
+  电压: "voltage",
+  温度: "temperature",
+  电流: "current",
+  中值: "center",
+  负载: "torque",
+};
+const capabilityRoles = new Set(["position", "speed", "torque", "voltage", "temperature", "current", "center"]);
+
+export function lexicon(entry: { key?: string; id?: string }, source: string): string {
+  const key = entry.key || (entry.id ? `reg.${entry.id}` : "");
+  if (!key || !i18n.exists(key, { ns: "sdk", keySeparator: false })) return source;
+  return i18n.t(key, { ns: "sdk", keySeparator: false });
+}
+
+export function capabilityLabel(text: string): string {
+  const role = capabilityRoles.has(text) ? text : capabilityAliases[text];
+  if (!role) return text;
+  const key = `cap.${role}`;
+  return i18n.exists(key, { ns: "sdk", keySeparator: false }) ? i18n.t(key, { ns: "sdk", keySeparator: false }) : text;
+}
+
+export function modelText(id: string, description: string): string {
+  const key = `model.${id}`;
+  if (!i18n.exists(key, { ns: "sdk", keySeparator: false })) return description;
+  return i18n.t(key, { ns: "sdk", keySeparator: false });
+}
+
+export function setLocale(next: Locale) {
+  writeStorage("xr-locale", next);
+  if (typeof document !== "undefined") document.documentElement.lang = next;
+  void i18n.changeLanguage(next);
+  if (next !== "zh-CN") void refreshGlossary(next);
+}
+
+export function useI18n() {
+  const { i18n: instance } = useTranslation(["app", "sdk"]);
+  const locale = normalize(instance.resolvedLanguage || instance.language);
+  return { locale, setLocale, t, modelText, lexicon };
+}
+
+const pendingGlossaries = new Map<Locale, Promise<void>>();
+
+export function refreshGlossary(next: Locale = currentLocale()): Promise<void> {
+  if (next === "zh-CN") return Promise.resolve();
+  const pending = pendingGlossaries.get(next);
+  if (pending) return pending;
+  const request = (async () => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(`https://ceoifung.github.io/servo_sdk/extensions/locales/${next}.json`, {
+        cache: "no-cache", signal: controller.signal,
+      });
+      if (!response.ok) return;
+      const data: unknown = await response.json();
+      if (!isGlossary(data)) return;
+      // Rebuild from the offline baseline so removed remote keys cannot linger.
+      i18n.removeResourceBundle(next, "sdk");
+      i18n.addResourceBundle(next, "sdk", { ...sdkBundle(bundledSdk[next]), ...sdkBundle(data) });
+      writeStorage(`xr-glossary-${next}`, JSON.stringify(data));
+    } catch {
+      // Offline and invalid updates leave the last usable glossary available.
+    } finally {
+      clearTimeout(timeout);
+    }
+  })().finally(() => pendingGlossaries.delete(next));
+  pendingGlossaries.set(next, request);
+  return request;
+}
+
 if (typeof document !== "undefined") {
-  document.documentElement.lang = htmlLang[currentLocale()];
-  if (currentLocale() !== "zh") void refreshGlossary(currentLocale());
+  document.documentElement.lang = currentLocale();
+  if (currentLocale() !== "zh-CN") void refreshGlossary(currentLocale());
 }

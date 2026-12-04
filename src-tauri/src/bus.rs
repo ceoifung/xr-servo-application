@@ -1,3 +1,4 @@
+use crate::error::Fault;
 use std::io::{ErrorKind, Read, Write};
 use std::time::{Duration, Instant};
 
@@ -44,22 +45,27 @@ impl Default for Session {
     }
 }
 
-pub fn fetch_text(url: &str) -> Result<String, String> {
+pub fn fetch_text(url: &str) -> Result<String, Fault> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
         .build()
-        .map_err(|err| err.to_string())?;
+        .map_err(|err| Fault::diagnostic("errors.internal", err))?;
     let response = client
         .get(url)
         .send()
-        .map_err(|err| format!("无法访问 {url}：{err}"))?;
+        .map_err(|err| Fault::diagnostic("errors.network", format!("无法访问 {url}：{err}")))?;
     if !response.status().is_success() {
-        return Err(format!("下载失败 {url}：HTTP {}", response.status()));
+        return Err(Fault::diagnostic(
+            "errors.network",
+            format!("下载失败 {url}：HTTP {}", response.status()),
+        ));
     }
-    response.text().map_err(|err| err.to_string())
+    response
+        .text()
+        .map_err(|err| Fault::diagnostic("errors.internal", err))
 }
 
-pub fn load_extension(session: &mut Session, url: &str) -> Result<ExtensionInfo, String> {
+pub fn load_extension(session: &mut Session, url: &str) -> Result<ExtensionInfo, Fault> {
     let source = fetch_text(url)?;
     install_extension(session, &source, url)
 }
@@ -68,7 +74,7 @@ pub fn install_extension(
     session: &mut Session,
     source: &str,
     url: &str,
-) -> Result<ExtensionInfo, String> {
+) -> Result<ExtensionInfo, Fault> {
     let mut info = extension::load_info(source)?;
     if !info.cover.is_empty() && !info.cover.starts_with("http") && !info.cover.starts_with("data:")
     {
@@ -99,12 +105,13 @@ fn join_url(file_url: &str, relative: &str) -> String {
     }
 }
 
-pub fn list_ports() -> Result<Vec<String>, String> {
-    let ports = serialport::available_ports().map_err(|err| err.to_string())?;
+pub fn list_ports() -> Result<Vec<String>, Fault> {
+    let ports =
+        serialport::available_ports().map_err(|err| Fault::diagnostic("errors.internal", err))?;
     Ok(ports.into_iter().map(|port| port.port_name).collect())
 }
 
-pub fn connect(session: &mut Session, name: &str, baud: u32) -> Result<(), String> {
+pub fn connect(session: &mut Session, name: &str, baud: u32) -> Result<(), Fault> {
     let settings = session
         .loaded
         .as_ref()
@@ -129,7 +136,7 @@ pub fn connect(session: &mut Session, name: &str, baud: u32) -> Result<(), Strin
         })
         .timeout(Duration::from_millis(5))
         .open()
-        .map_err(|err| format!("打开 {name} 失败：{err}"))?;
+        .map_err(|err| Fault::diagnostic("errors.connect", format!("打开 {name} 失败：{err}")))?;
     session.port = Some(port);
     session.rx_buffer.clear();
     session.port_name = Some(name.to_string());
@@ -143,23 +150,23 @@ pub fn disconnect(session: &mut Session) {
     session.port_name = None;
 }
 
-pub fn set_port_baud(session: &mut Session, baud: u32) -> Result<(), String> {
+pub fn set_port_baud(session: &mut Session, baud: u32) -> Result<(), Fault> {
     if baud == 0 {
-        return Err("波特率无效".into());
+        return Err("errors.invalidBaud".into());
     }
-    let port = session.port.as_mut().ok_or("请先连接串口")?;
+    let port = session.port.as_mut().ok_or("errors.notConnected")?;
     port.set_baud_rate(baud)
-        .map_err(|err| format!("切换波特率失败：{err}"))?;
+        .map_err(|err| Fault::diagnostic("errors.invalidBaud", format!("切换波特率失败：{err}")))?;
     session.baud = baud;
     session.rx_buffer.clear();
     let _ = port.clear(ClearBuffer::All);
     Ok(())
 }
 
-pub fn ping(session: &mut Session, id: u8) -> Result<bool, String> {
+pub fn ping(session: &mut Session, id: u8) -> Result<bool, Fault> {
     let info = loaded(session)?;
     if info.protocol.family == "custom" {
-        return Err("自定义协议的扫描需要扩展实现 ping".into());
+        return Err("errors.unsupportedOperation".into());
     }
     let packet = if info.protocol.family == "rc" {
         protocol::build_ruicheng(id, 0x02, &[])
@@ -168,12 +175,12 @@ pub fn ping(session: &mut Session, id: u8) -> Result<bool, String> {
     };
     match transfer(session, &packet, true, PING_TIMEOUT) {
         Ok(reply) => Ok(reply.error & 0x7F == 0),
-        Err(message) if message.contains("超时") => Ok(false),
+        Err(message) if message.is_timeout() => Ok(false),
         Err(message) => Err(message),
     }
 }
 
-pub fn read_register(session: &mut Session, id: u8, address: u16) -> Result<f64, String> {
+pub fn read_register(session: &mut Session, id: u8, address: u16) -> Result<f64, Fault> {
     let info = loaded(session)?;
     let register = protocol::register_by_address(&info, address).map_err(show)?;
     let endian = info.protocol.endian.clone();
@@ -192,12 +199,12 @@ fn read_bytes(
     address: u16,
     size: u8,
     family: &str,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, Fault> {
     if family == "custom" {
         let source = session.loaded.as_ref().unwrap().source.clone();
         let args = serde_json::json!({ "id": id, "address": address, "size": size });
         let recipe = extension::call_recipe(&source, "readRegister", &args.to_string())?
-            .ok_or_else(|| "自定义扩展需要实现 readRegister".to_string())?;
+            .ok_or_else(|| Fault::from("errors.unsupportedOperation"))?;
         if let Some(transfer) = recipe.transfer {
             let reply = transfer_raw(
                 session,
@@ -207,17 +214,23 @@ fn read_bytes(
             )?;
             return Ok(reply.params);
         }
-        return Err("readRegister 需要返回 transfer".into());
+        return Err("errors.extensionInvalid".into());
     }
     let info = loaded(session)?;
     if info.protocol.family == "rc" {
         let packet = protocol::build_ruicheng(id, address as u8, &[]);
         let reply = transfer(session, &packet, true, READ_TIMEOUT)?;
         if reply.error != 0 {
-            return Err(format!("地址 {address} 读取失败"));
+            return Err(Fault::diagnostic(
+                "errors.readFailed",
+                format!("地址 {address} 读取失败"),
+            ));
         }
         if reply.params.len() < size as usize {
-            return Err(format!("地址 {address} 回读长度不足"));
+            return Err(Fault::diagnostic(
+                "errors.readFailed",
+                format!("地址 {address} 回读长度不足"),
+            ));
         }
         return Ok(reply.params[..size as usize].to_vec());
     }
@@ -225,7 +238,10 @@ fn read_bytes(
     let packet = protocol::build_instruction(&info.protocol, id, 2, &params).map_err(show)?;
     let reply = transfer(session, &packet, true, READ_TIMEOUT)?;
     if reply.params.len() < size as usize {
-        return Err(format!("地址 {address} 回读长度不足"));
+        return Err(Fault::diagnostic(
+            "errors.readFailed",
+            format!("地址 {address} 回读长度不足"),
+        ));
     }
     Ok(reply.params[..size as usize].to_vec())
 }
@@ -235,11 +251,14 @@ pub fn write_register(
     id: u8,
     address: u16,
     display: f64,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     let info = loaded(session)?;
     let register = protocol::register_by_address(&info, address).map_err(show)?;
     if register.access != "rw" {
-        return Err(format!("{} 是只读参数", register.name));
+        return Err(Fault::diagnostic(
+            "errors.readOnly",
+            format!("{} 是只读参数", register.name),
+        ));
     }
     let data = protocol::encode_number(
         display,
@@ -252,29 +271,32 @@ pub fn write_register(
     write_bytes(session, id, address.into(), &data)
 }
 
-fn write_bytes(session: &mut Session, id: u8, address: u32, data: &[u8]) -> Result<(), String> {
+fn write_bytes(session: &mut Session, id: u8, address: u32, data: &[u8]) -> Result<(), Fault> {
     let info = loaded(session)?;
     if info.protocol.family == "custom" {
         let source = session.loaded.as_ref().unwrap().source.clone();
         let args = serde_json::json!({ "id": id, "address": address, "data": data });
         let recipe = extension::call_recipe(&source, "writeRegister", &args.to_string())?
-            .ok_or_else(|| "自定义扩展需要实现 writeRegister".to_string())?;
+            .ok_or_else(|| Fault::from("errors.unsupportedOperation"))?;
         return execute_recipe(session, id, &recipe, 0.0);
     }
     if info.protocol.family == "rc" {
-        let address = u8::try_from(address).map_err(|_| "地址超出旧协议范围")?;
+        let address = u8::try_from(address).map_err(|_| "errors.legacyRange")?;
         let packet = protocol::build_ruicheng(id, address, data);
         let expect = id < 254;
         return match transfer(session, &packet, expect, READ_TIMEOUT) {
-            Ok(reply) if reply.error != 0 => Err(format!("地址 {address} 写入失败")),
+            Ok(reply) if reply.error != 0 => Err(Fault::diagnostic(
+                "errors.writeFailed",
+                format!("地址 {address} 写入失败"),
+            )),
             Ok(_) => Ok(()),
-            Err(message) if message.contains("超时") => Ok(()),
+            Err(message) if message.is_timeout() => Ok(()),
             Err(message) => Err(message),
         };
     }
-    let address = u16::try_from(address).map_err(|_| "地址超出旧协议范围")?;
+    let address = u16::try_from(address).map_err(|_| "errors.legacyRange")?;
     if info.protocol.family != "v2" && address > 255 {
-        return Err("地址超出旧协议单字节范围".into());
+        return Err("errors.legacyRange".into());
     }
     let params = protocol::write_params(&info.protocol, address, data);
     let packet = protocol::build_instruction(&info.protocol, id, 3, &params).map_err(show)?;
@@ -282,7 +304,7 @@ fn write_bytes(session: &mut Session, id: u8, address: u32, data: &[u8]) -> Resu
     transfer(session, &packet, expect, READ_TIMEOUT).map(|_| ())
 }
 
-pub fn read_all(session: &mut Session, id: u8) -> Result<Vec<RegisterValue>, String> {
+pub fn read_all(session: &mut Session, id: u8) -> Result<Vec<RegisterValue>, Fault> {
     let addresses: Vec<u32> = loaded(session)?
         .registers
         .iter()
@@ -306,7 +328,7 @@ pub fn read_all(session: &mut Session, id: u8) -> Result<Vec<RegisterValue>, Str
     Ok(values)
 }
 
-pub fn poll(session: &mut Session, id: u8) -> Result<Vec<Sample>, String> {
+pub fn poll(session: &mut Session, id: u8) -> Result<Vec<Sample>, Fault> {
     let specs: Vec<(u32, String, String, String)> =
         protocol::telemetry_registers(&loaded(session)?)
             .into_iter()
@@ -344,7 +366,7 @@ pub struct ActionRequest {
     pub new_id: u8,
 }
 
-pub fn run_action(session: &mut Session, request: ActionRequest) -> Result<ActionResult, String> {
+pub fn run_action(session: &mut Session, request: ActionRequest) -> Result<ActionResult, Fault> {
     let action = request.action.clone();
     if action.starts_with("extra:") {
         let id = action.trim_start_matches("extra:");
@@ -353,7 +375,9 @@ pub fn run_action(session: &mut Session, request: ActionRequest) -> Result<Actio
             .iter()
             .find(|item| item.id == id)
             .cloned()
-            .ok_or_else(|| format!("没有动作 {id}"))?;
+            .ok_or_else(|| {
+                Fault::diagnostic("errors.unsupportedOperation", format!("没有动作 {id}"))
+            })?;
         for write in extra.writes {
             apply_write(
                 session,
@@ -364,7 +388,7 @@ pub fn run_action(session: &mut Session, request: ActionRequest) -> Result<Actio
             )?;
         }
         return Ok(ActionResult {
-            message: format!("已执行{}", extra.label),
+            message: Fault::diagnostic("errors.actionDone", format!("已执行{}", extra.label)),
             switched_baud: None,
         });
     }
@@ -377,7 +401,7 @@ pub fn run_action(session: &mut Session, request: ActionRequest) -> Result<Actio
                     .map_err(show)?
             };
             write_bytes(session, request.id, address, &data)?;
-            Ok(plain("已发送位置"))
+            Ok(plain("errors.commandSent"))
         }
         "torqueOn" | "torqueOff" | "setCenter" | "unlockEprom" | "lockEprom" | "factoryReset" => {
             let write = operation_write(session, &action)?;
@@ -388,7 +412,7 @@ pub fn run_action(session: &mut Session, request: ActionRequest) -> Result<Actio
                 request.position,
                 &write,
             )?;
-            Ok(plain("指令已发送"))
+            Ok(plain("errors.commandSent"))
         }
         "setId" => set_id(session, &request),
         "setBaud" => set_baud(session, &request),
@@ -396,7 +420,7 @@ pub fn run_action(session: &mut Session, request: ActionRequest) -> Result<Actio
     }
 }
 
-fn operation_write(session: &Session, action: &str) -> Result<ByteWrite, String> {
+fn operation_write(session: &Session, action: &str) -> Result<ByteWrite, Fault> {
     let ops = &loaded_ref(session)?.operations;
     let write = match action {
         "torqueOn" => ops.torque_on.clone(),
@@ -407,15 +431,20 @@ fn operation_write(session: &Session, action: &str) -> Result<ByteWrite, String>
         "factoryReset" => ops.factory_reset.clone(),
         _ => None,
     };
-    write.ok_or_else(|| format!("这个型号没有{action}"))
+    write.ok_or_else(|| {
+        Fault::diagnostic(
+            "errors.unsupportedOperation",
+            format!("这个型号没有{action}"),
+        )
+    })
 }
 
-fn set_id(session: &mut Session, request: &ActionRequest) -> Result<ActionResult, String> {
+fn set_id(session: &mut Session, request: &ActionRequest) -> Result<ActionResult, Fault> {
     let op = loaded(session)?
         .operations
         .set_id
         .clone()
-        .ok_or_else(|| "这个型号不能在控制页修改 ID".to_string())?;
+        .ok_or_else(|| Fault::from("errors.unsupportedOperation"))?;
     if op.unlock {
         let unlock = operation_write(session, "unlockEprom")?;
         apply_write(
@@ -448,15 +477,15 @@ fn set_id(session: &mut Session, request: &ActionRequest) -> Result<ActionResult
         let lock = operation_write(session, "lockEprom")?;
         apply_write(session, lock_id, request.new_id, request.position, &lock)?;
     }
-    Ok(plain("ID 已写入，请重新查询舵机"))
+    Ok(plain("errors.idWritten"))
 }
 
-fn set_baud(session: &mut Session, request: &ActionRequest) -> Result<ActionResult, String> {
+fn set_baud(session: &mut Session, request: &ActionRequest) -> Result<ActionResult, Fault> {
     let op = loaded(session)?
         .operations
         .set_baud
         .clone()
-        .ok_or_else(|| "这个型号不能在控制页修改波特率".to_string())?;
+        .ok_or_else(|| Fault::from("errors.unsupportedOperation"))?;
     if op.unlock {
         let unlock = operation_write(session, "unlockEprom")?;
         apply_write(
@@ -471,7 +500,7 @@ fn set_baud(session: &mut Session, request: &ActionRequest) -> Result<ActionResu
     write_bytes(session, request.id, op.address, &encoded)?;
     let mut switched = None;
     if op.apply == "switch" {
-        let name = session.port_name.clone().ok_or("串口未连接")?;
+        let name = session.port_name.clone().ok_or("errors.notConnected")?;
         connect(session, &name, request.baud)?;
         switched = Some(request.baud);
     }
@@ -489,11 +518,11 @@ fn set_baud(session: &mut Session, request: &ActionRequest) -> Result<ActionResu
         apply_write(session, request.id, request.new_id, request.position, &lock)?;
     }
     let message = if op.apply == "reboot" {
-        "波特率已写入，重新上电后生效".to_string()
+        Fault::from("errors.baudReboot")
     } else if op.apply == "switch" {
-        "波特率已切换".to_string()
+        Fault::from("errors.baudSwitched")
     } else {
-        "波特率已写入".to_string()
+        Fault::from("errors.baudWritten")
     };
     Ok(ActionResult {
         message,
@@ -501,7 +530,7 @@ fn set_baud(session: &mut Session, request: &ActionRequest) -> Result<ActionResu
     })
 }
 
-fn encode_baud(session: &Session, op: &BaudOp, baud: u32) -> Result<Vec<u8>, String> {
+fn encode_baud(session: &Session, op: &BaudOp, baud: u32) -> Result<Vec<u8>, Fault> {
     let info = loaded_ref(session)?;
     let raw = match op.encode.as_str() {
         "div100" => (baud / 100) as f64,
@@ -511,15 +540,20 @@ fn encode_baud(session: &Session, op: &BaudOp, baud: u32) -> Result<Vec<u8>, Str
                 .baudrates
                 .iter()
                 .position(|item| *item == baud)
-                .ok_or("波特率不在扩展列表里")? as i32;
+                .ok_or("errors.invalidBaud")? as i32;
             (index + op.index_base) as f64
         }
         "map" => op
             .map
             .get(&baud.to_string())
             .and_then(|value| value.as_u64())
-            .ok_or("扩展没有这个波特率的映射")? as f64,
-        other => return Err(format!("未知波特率编码 {other}")),
+            .ok_or("errors.invalidBaud")? as f64,
+        other => {
+            return Err(Fault::diagnostic(
+                "errors.invalidBaud",
+                format!("未知波特率编码 {other}"),
+            ))
+        }
     };
     protocol::encode_number(raw, op.size, false, &info.protocol.endian, 1.0).map_err(show)
 }
@@ -530,7 +564,7 @@ fn apply_write(
     new_id: u8,
     position: f64,
     write: &ByteWrite,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     let target = match write.id.as_str() {
         "broadcast" => loaded_ref(session)?.broadcast_id as u8,
         "new" => new_id,
@@ -553,11 +587,11 @@ fn call_custom(
     session: &mut Session,
     method: &str,
     request: &ActionRequest,
-) -> Result<ActionResult, String> {
+) -> Result<ActionResult, Fault> {
     let source = session
         .loaded
         .as_ref()
-        .ok_or("还没有加载扩展")?
+        .ok_or("errors.noExtension")?
         .source
         .clone();
     let args = serde_json::json!({
@@ -568,10 +602,14 @@ fn call_custom(
         "baud": request.baud,
         "newId": request.new_id,
     });
-    let recipe = extension::call_recipe(&source, method, &args.to_string())?
-        .ok_or_else(|| format!("扩展没有实现 {method}"))?;
+    let recipe = extension::call_recipe(&source, method, &args.to_string())?.ok_or_else(|| {
+        Fault::diagnostic(
+            "errors.unsupportedOperation",
+            format!("扩展没有实现 {method}"),
+        )
+    })?;
     execute_recipe(session, request.id, &recipe, request.position)?;
-    Ok(plain("扩展指令已发送"))
+    Ok(plain("errors.commandSent"))
 }
 
 fn execute_recipe(
@@ -579,7 +617,7 @@ fn execute_recipe(
     id: u8,
     recipe: &JsRecipe,
     position: f64,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     for write in &recipe.writes {
         apply_write(session, id, id, position, write)?;
     }
@@ -599,12 +637,12 @@ fn transfer(
     packet: &[u8],
     expect_response: bool,
     timeout: Duration,
-) -> Result<protocol::Reply, String> {
+) -> Result<protocol::Reply, Fault> {
     let info_protocol = loaded(session)?.protocol.clone();
-    let port = session.port.as_mut().ok_or("请先连接串口")?;
+    let port = session.port.as_mut().ok_or("errors.notConnected")?;
     let _ = port.clear(ClearBuffer::All);
     port.write_all(packet)
-        .map_err(|err| format!("发送失败：{err}"))?;
+        .map_err(|err| Fault::diagnostic("errors.sendFailed", format!("发送失败：{err}")))?;
     port.flush().ok();
     if !expect_response {
         return Ok(protocol::Reply {
@@ -618,7 +656,7 @@ fn transfer(
     })?;
     protocol::parse_reply(&info_protocol, &buffer)
         .map(|(reply, _)| reply)
-        .ok_or_else(|| "回包无法解析".to_string())
+        .ok_or_else(|| Fault::from("errors.invalidFrame"))
 }
 
 fn transfer_raw(
@@ -626,12 +664,12 @@ fn transfer_raw(
     packet: &[u8],
     expect_response: bool,
     timeout: Duration,
-) -> Result<protocol::Reply, String> {
+) -> Result<protocol::Reply, Fault> {
     let protocol = loaded(session)?.protocol.clone();
-    let port = session.port.as_mut().ok_or("请先连接串口")?;
+    let port = session.port.as_mut().ok_or("errors.notConnected")?;
     let _ = port.clear(ClearBuffer::All);
     port.write_all(packet)
-        .map_err(|err| format!("发送失败：{err}"))?;
+        .map_err(|err| Fault::diagnostic("errors.sendFailed", format!("发送失败：{err}")))?;
     if !expect_response {
         return Ok(protocol::Reply {
             id: 0,
@@ -644,14 +682,14 @@ fn transfer_raw(
     })?;
     protocol::parse_reply(&protocol, &buffer)
         .map(|(reply, _)| reply)
-        .ok_or_else(|| "回包无法解析".to_string())
+        .ok_or_else(|| Fault::from("errors.invalidFrame"))
 }
 
 fn read_until(
     port: &mut Box<dyn SerialPort>,
     timeout: Duration,
     done: impl Fn(&[u8]) -> bool,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, Fault> {
     let start = Instant::now();
     let mut buffer = Vec::new();
     let mut temp = [0u8; 64];
@@ -665,35 +703,40 @@ fn read_until(
                 }
             }
             Err(err) if err.kind() == ErrorKind::TimedOut => continue,
-            Err(err) => return Err(format!("接收失败：{err}")),
+            Err(err) => {
+                return Err(Fault::diagnostic(
+                    "errors.receiveFailed",
+                    format!("接收失败：{err}"),
+                ))
+            }
         }
     }
-    Err("等待舵机响应超时".into())
+    Err("errors.responseTimeout".into())
 }
 
-fn loaded(session: &mut Session) -> Result<ExtensionInfo, String> {
+fn loaded(session: &mut Session) -> Result<ExtensionInfo, Fault> {
     session
         .loaded
         .as_ref()
         .map(|item| item.info.clone())
-        .ok_or_else(|| "还没有加载扩展".to_string())
+        .ok_or_else(|| Fault::from("errors.noExtension"))
 }
 
-fn loaded_ref(session: &Session) -> Result<&ExtensionInfo, String> {
+fn loaded_ref(session: &Session) -> Result<&ExtensionInfo, Fault> {
     session
         .loaded
         .as_ref()
         .map(|item| &item.info)
-        .ok_or_else(|| "还没有加载扩展".to_string())
+        .ok_or_else(|| Fault::from("errors.noExtension"))
 }
 
-fn show(err: FrameError) -> String {
+fn show(err: FrameError) -> Fault {
     err.0
 }
 
 fn plain(message: &str) -> ActionResult {
     ActionResult {
-        message: message.to_string(),
+        message: Fault::from(message),
         switched_baud: None,
     }
 }

@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { t } from "./i18n";
+import { t, useI18n } from "./i18n";
 import { createPortal } from "react-dom";
 
 type Option = { value: string | number; label: string };
@@ -12,6 +12,7 @@ export function Select({ label, value, options, onChange, disabled = false, clas
   disabled?: boolean;
   className?: string;
 }) {
+  useI18n();
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -107,19 +108,19 @@ export function Select({ label, value, options, onChange, disabled = false, clas
   }
 
   return <>
-    <button ref={trigger} type="button" role="combobox" aria-label={t(label)} aria-haspopup="listbox"
+    <button ref={trigger} type="button" role="combobox" aria-label={label || t("common.select")} aria-haspopup="listbox"
       aria-expanded={open} aria-controls={open ? id : undefined} aria-activedescendant={open ? `${id}-${active}` : undefined}
       className={`select-trigger ${className}`} disabled={disabled} onKeyDown={keyDown}
       onBlur={() => setOpen(false)} onClick={() => open ? setOpen(false) : show()}>
-      <span>{options[selected]?.label ? t(options[selected].label) : t("请选择")}</span>
+      <span>{options[selected]?.label || t("common.select")}</span>
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6 3.5 3.5L11.5 6" /></svg>
     </button>
     {open && placement && createPortal(
-      <div ref={menu} id={id} role="listbox" aria-label={t(label)} className="select-menu" style={placement}>
+      <div ref={menu} id={id} role="listbox" aria-label={label || t("common.select")} className="select-menu" style={placement}>
         {options.map((option, index) => <div key={String(option.value)} id={`${id}-${index}`} role="option"
           aria-selected={index === selected} className={index === active ? "select-option active" : "select-option"}
           onPointerMove={() => setActive(index)} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(index)}>
-          <span>{t(option.label)}</span>{index === selected && <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8 3 3 7-7" /></svg>}
+          <span>{option.label}</span>{index === selected && <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8 3 3 7-7" /></svg>}
         </div>)}
       </div>, document.body,
     )}

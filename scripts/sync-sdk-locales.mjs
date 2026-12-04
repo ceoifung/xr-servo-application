@@ -2,7 +2,7 @@
 //
 // 软件离线时用这份内置副本，联网后再拉线上 locales/<locale>.json 覆盖。
 // 用法：
-//   node scripts/sync-sdk-locales.mjs                从 ../servo_sdk 同步
+//   node scripts/sync-sdk-locales.mjs                从 ../../servo_sdk 同步
 //   node scripts/sync-sdk-locales.mjs <sdk 目录>      指定别的路径
 import { copyFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -13,7 +13,9 @@ const app = path.resolve(here, "..");
 const sdk = path.resolve(process.argv[2] || path.join(app, "..", "..", "servo_sdk"));
 const source = path.join(sdk, "extensions", "locales");
 const target = path.join(app, "src", "locales", "sdk");
-const locales = ["en", "es", "ru", "ja"];
+const config = await readFile(path.join(app, "src/i18n/config.ts"), "utf8");
+const locales = JSON.parse(config.match(/locales = (\[[^;]+?\]) as const/)[1]).filter(locale => locale !== "zh-CN");
+const pending = [];
 
 await mkdir(target, { recursive: true });
 
@@ -37,13 +39,15 @@ for (const locale of locales) {
     process.exit(1);
   }
   // 结构校验：软件只认 { strings, models }，格式变了要立刻发现，不能静默交错文件
-  if (!data.strings || typeof data.strings !== "object") {
+  if (!data.strings || typeof data.strings !== "object" || Array.isArray(data.strings) || !Object.values(data.strings).every(text => typeof text === "string" && text.trim())) {
     console.error(`${from} 里没有 strings，SDK 的 build-catalog.mjs 可能改了输出格式`);
     process.exit(1);
   }
-  await copyFile(from, to);
+  pending.push([from, to]);
   const models = Object.keys(data.models || {}).length;
   console.log(`${locale}.json  ${Object.keys(data.strings).length} 条词条  ${models} 个型号说明`);
 }
+
+for (const [from, to] of pending) await copyFile(from, to);
 
 console.log(`\n已从 ${source} 同步（${catalogVersion}）`);

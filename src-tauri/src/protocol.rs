@@ -1,10 +1,11 @@
+use crate::error::Fault;
 use crate::model::{ExtensionInfo, MoveField, ProtocolSpec, RegisterDef};
 
 #[path = "crc_table.rs"]
 mod crc_table;
 
 #[derive(Debug)]
-pub struct FrameError(pub String);
+pub struct FrameError(pub Fault);
 
 impl std::fmt::Display for FrameError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -20,7 +21,10 @@ pub fn encode_number(
     scale: f64,
 ) -> Result<Vec<u8>, FrameError> {
     if size == 0 || size > 8 {
-        return Err(FrameError(format!("不支持的字节长度 {size}")));
+        return Err(FrameError(Fault::diagnostic(
+            "errors.invalidFrame",
+            format!("不支持的字节长度 {size}"),
+        )));
     }
     let scale = if scale == 0.0 { 1.0 } else { scale };
     let raw = (value / scale).round() as i64;
@@ -43,7 +47,7 @@ pub fn decode_number(
     scale: f64,
 ) -> Result<f64, FrameError> {
     if bytes.is_empty() || bytes.len() > 8 {
-        return Err(FrameError("回读长度异常".into()));
+        return Err(FrameError("errors.invalidFrame".into()));
     }
     let mut raw = bytes.to_vec();
     if endian == "big" {
@@ -82,7 +86,10 @@ pub fn build_instruction(
     match protocol.family.as_str() {
         "v1" => Ok(build_v1(protocol, id, instruction, params)),
         "v2" => Ok(build_v2(id, instruction, params)),
-        other => Err(FrameError(format!("协议族 {other} 由扩展函数处理"))),
+        other => Err(FrameError(Fault::diagnostic(
+            "errors.unsupportedOperation",
+            format!("协议族 {other} 由扩展函数处理"),
+        ))),
     }
 }
 
@@ -345,7 +352,7 @@ pub fn encode_move(
         .operations
         .move_to
         .as_ref()
-        .ok_or_else(|| FrameError("这个扩展没有运动指令".into()))?;
+        .ok_or_else(|| FrameError("errors.unsupportedOperation".into()))?;
     let mut data = Vec::new();
     for field in &op.fields {
         data.extend(encode_field(info, field, position, speed, accel)?);
@@ -367,7 +374,12 @@ fn encode_field(
         "position" => position,
         "speed" => speed,
         "accel" | "time" => accel,
-        other => return Err(FrameError(format!("未知运动字段 {other}"))),
+        other => {
+            return Err(FrameError(Fault::diagnostic(
+                "errors.invalidFrame",
+                format!("未知运动字段 {other}"),
+            )))
+        }
     };
     encode_number(value, field.size, field.signed, &info.protocol.endian, 1.0)
 }
@@ -376,7 +388,12 @@ pub fn register_by_address(info: &ExtensionInfo, address: u16) -> Result<&Regist
     info.registers
         .iter()
         .find(|r| r.address == u32::from(address))
-        .ok_or_else(|| FrameError(format!("扩展里没有地址 {address}")))
+        .ok_or_else(|| {
+            FrameError(Fault::diagnostic(
+                "errors.unsupportedOperation",
+                format!("扩展里没有地址 {address}"),
+            ))
+        })
 }
 
 pub fn telemetry_registers(info: &ExtensionInfo) -> Vec<&RegisterDef> {

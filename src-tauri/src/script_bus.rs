@@ -1,4 +1,5 @@
 //! API 2 owns its wire format. This layer never invokes a built-in checksum/parser.
+use crate::error::Fault;
 use crate::{
     bus::{self, Session},
     extension::{self, Runtime},
@@ -28,47 +29,58 @@ pub struct Decoded {
     pub consumed: usize,
     #[serde(default)]
     pub value: Value,
-    #[serde(default)]
-    pub error: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::error::deserialize_extension_error"
+    )]
+    pub error: Option<Fault>,
     #[serde(default = "yes")]
     pub matched: bool,
 }
 fn yes() -> bool {
     true
 }
-fn is_new(s: &Session) -> Result<bool, String> {
-    Ok(s.loaded.as_ref().ok_or("还没有加载扩展")?.info.api_version == 2)
+fn is_new(s: &Session) -> Result<bool, Fault> {
+    Ok(s.loaded
+        .as_ref()
+        .ok_or("errors.noExtension")?
+        .info
+        .api_version
+        == 2)
 }
-fn narrow<T: TryFrom<u32>>(n: u32) -> Result<T, String> {
-    T::try_from(n).map_err(|_| "ID 或地址超出旧协议范围".into())
+fn narrow<T: TryFrom<u32>>(n: u32) -> Result<T, Fault> {
+    T::try_from(n).map_err(|_| "errors.legacyRange".into())
 }
-fn runtime(s: &Session) -> Result<&Runtime, String> {
+fn runtime(s: &Session) -> Result<&Runtime, Fault> {
     s.loaded
         .as_ref()
         .and_then(|l| l.runtime.as_ref())
-        .ok_or("缺少 API 2 运行时".into())
+        .ok_or("errors.extensionRuntime".into())
 }
 
-pub fn encode(rt: &Runtime, request: Value) -> Result<Encoded, String> {
-    let encoded: Encoded = serde_json::from_value(rt.call("encode", request)?)
-        .map_err(|e| format!("encode 返回值无效：{e}"))?;
+pub fn encode(rt: &Runtime, request: Value) -> Result<Encoded, Fault> {
+    let encoded: Encoded = serde_json::from_value(rt.call("encode", request)?).map_err(|e| {
+        Fault::diagnostic("errors.extensionInvalid", format!("encode 返回值无效：{e}"))
+    })?;
     if encoded.tx.is_empty()
         || encoded.tx.len() > MAX_BUFFER
         || !(1..=10_000).contains(&encoded.timeout_ms)
     {
-        return Err("发送帧必须为 1–16384 字节，超时必须为 1–10000 ms".into());
+        return Err("errors.invalidFrame".into());
     }
     Ok(encoded)
 }
 
-pub fn decode(rt: &Runtime, buffer: &[u8], context: &Value) -> Result<Decoded, String> {
+pub fn decode(rt: &Runtime, buffer: &[u8], context: &Value) -> Result<Decoded, Fault> {
     let decoded: Decoded =
         serde_json::from_value(rt.call("decode", json!({"buffer": buffer, "context": context}))?)
-            .map_err(|e| format!("decode 返回值无效：{e}"))?;
+            .map_err(|e| {
+            Fault::diagnostic("errors.extensionInvalid", format!("decode 返回值无效：{e}"))
+        })?;
     match decoded.status.as_str() {
         "needMore" if decoded.consumed == 0 => (),
         "frame" | "discard" if decoded.consumed > 0 && decoded.consumed <= buffer.len() => (),
-        _ => return Err("decode 状态或 consumed 无效；完整帧和丢弃数据必须推进缓冲区".into()),
+        _ => return Err("errors.extensionInvalid".into()),
     }
     Ok(decoded)
 }
@@ -77,8 +89,8 @@ fn drain(
     rt: &Runtime,
     buffer: &mut Vec<u8>,
     context: &Value,
-    last_error: &mut Option<String>,
-) -> Result<Option<Value>, String> {
+    last_error: &mut Option<Fault>,
+) -> Result<Option<Value>, Fault> {
     while !buffer.is_empty() {
         let result = decode(rt, buffer, context)?;
         if result.status == "needMore" {
@@ -104,11 +116,12 @@ pub fn transfer<P: Read + Write + ?Sized>(
     port: &mut P,
     buffer: &mut Vec<u8>,
     request: &Encoded,
-) -> Result<Value, String> {
+) -> Result<Value, Fault> {
     // Preserve surplus bytes; the extension matches replies using request context.
     port.write_all(&request.tx)
-        .map_err(|e| format!("发送失败：{e}"))?;
-    port.flush().map_err(|e| format!("发送失败：{e}"))?;
+        .map_err(|e| Fault::diagnostic("errors.sendFailed", format!("发送失败：{e}")))?;
+    port.flush()
+        .map_err(|e| Fault::diagnostic("errors.sendFailed", format!("发送失败：{e}")))?;
     if !request.expect_response {
         return Ok(Value::Null);
     }
@@ -124,28 +137,31 @@ pub fn transfer<P: Read + Write + ?Sized>(
                 buffer.extend_from_slice(&chunk[..n]);
                 if buffer.len() > MAX_BUFFER {
                     buffer.clear();
-                    return Err("接收缓冲区超过 16384 字节".into());
+                    return Err("errors.invalidFrame".into());
                 }
             }
             Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => (),
-            Err(e) => return Err(format!("接收失败：{e}")),
+            Err(e) => {
+                return Err(Fault::diagnostic(
+                    "errors.receiveFailed",
+                    format!("接收失败：{e}"),
+                ))
+            }
         }
     }
-    Err(last_error.unwrap_or_else(|| "等待扩展响应超时".into()))
+    Err(last_error.unwrap_or_else(|| "errors.responseTimeout".into()))
 }
 
-pub fn execute(s: &mut Session, operation: &str, args: Value) -> Result<Value, String> {
+pub fn execute(s: &mut Session, operation: &str, args: Value) -> Result<Value, Fault> {
     if s.port.is_none() {
-        return Err("请先连接串口".into());
+        return Err("errors.notConnected".into());
     }
     let request = json!({"operation": operation, "args": args});
     let plan = runtime(s)?.call("plan", request.clone())?;
     let steps = if plan.is_null() {
         vec![json!({"kind":"request", "request":request})]
     } else {
-        plan.as_array()
-            .ok_or("plan 必须返回步骤数组或 null")?
-            .clone()
+        plan.as_array().ok_or("errors.invalidPlan")?.clone()
     };
     validate_plan(&steps)?;
     let mut value = Value::Null;
@@ -162,26 +178,26 @@ pub fn execute(s: &mut Session, operation: &str, args: Value) -> Result<Value, S
                 )?;
             }
             Some("delay") => {
-                let ms = step["ms"].as_u64().ok_or("delay.ms 无效")?;
+                let ms = step["ms"].as_u64().ok_or("errors.invalidPlan")?;
                 std::thread::sleep(Duration::from_millis(ms));
             }
             Some("baud") => {
                 let baud = step["baud"]
                     .as_u64()
                     .filter(|n| *n > 0 && *n <= u32::MAX as u64)
-                    .ok_or("baud 无效")? as u32;
-                let name = s.port_name.clone().ok_or("串口未连接")?;
+                    .ok_or("errors.invalidBaud")? as u32;
+                let name = s.port_name.clone().ok_or("errors.notConnected")?;
                 bus::connect(s, &name, baud)?;
             }
-            _ => return Err("未知动作步骤".into()),
+            _ => return Err("errors.invalidPlan".into()),
         }
     }
     Ok(value)
 }
 
-fn validate_plan(steps: &[Value]) -> Result<(), String> {
+fn validate_plan(steps: &[Value]) -> Result<(), Fault> {
     if steps.is_empty() || steps.len() > 64 {
-        return Err("动作步骤必须为 1–64 项".into());
+        return Err("errors.invalidPlan".into());
     }
     let mut total = 0;
     for step in steps {
@@ -191,10 +207,10 @@ fn validate_plan(steps: &[Value]) -> Result<(), String> {
                 let ms = step["ms"]
                     .as_u64()
                     .filter(|n| *n <= 10_000)
-                    .ok_or("延时必须为 0–10000 ms")?;
+                    .ok_or("errors.invalidPlan")?;
                 total += ms;
                 if total > 10_000 {
-                    return Err("动作延时总计超过 10 秒".into());
+                    return Err("errors.invalidPlan".into());
                 }
             }
             Some("baud")
@@ -204,23 +220,23 @@ fn validate_plan(steps: &[Value]) -> Result<(), String> {
             {
                 ()
             }
-            _ => return Err("动作步骤格式无效".into()),
+            _ => return Err("errors.invalidPlan".into()),
         }
     }
     Ok(())
 }
 
-pub fn ping(s: &mut Session, id: u32) -> Result<bool, String> {
+pub fn ping(s: &mut Session, id: u32) -> Result<bool, Fault> {
     if !is_new(s)? {
         return bus::ping(s, narrow(id)?);
     }
     match execute(s, "ping", json!({"id":id})) {
         Ok(v) => Ok(v.as_bool().unwrap_or(true)),
-        Err(e) if e == "等待扩展响应超时" => Ok(false),
+        Err(e) if e.is_timeout() => Ok(false),
         Err(e) => Err(e),
     }
 }
-pub fn read_register(s: &mut Session, id: u32, address: u32) -> Result<f64, String> {
+pub fn read_register(s: &mut Session, id: u32, address: u32) -> Result<f64, Fault> {
     if !is_new(s)? {
         return bus::read_register(s, narrow(id)?, narrow(address)?);
     }
@@ -232,7 +248,7 @@ pub fn read_register(s: &mut Session, id: u32, address: u32) -> Result<f64, Stri
         .registers
         .iter()
         .find(|r| r.address == address)
-        .ok_or("扩展没有这个寄存器")?
+        .ok_or("errors.unsupportedOperation")?
         .clone();
     let value = execute(
         s,
@@ -242,11 +258,11 @@ pub fn read_register(s: &mut Session, id: u32, address: u32) -> Result<f64, Stri
     value
         .as_f64()
         .filter(|v| v.is_finite())
-        .ok_or("扩展读取结果必须为有限数值".into())
+        .ok_or("errors.invalidValue".into())
 }
-pub fn write_register(s: &mut Session, id: u32, address: u32, value: f64) -> Result<(), String> {
+pub fn write_register(s: &mut Session, id: u32, address: u32, value: f64) -> Result<(), Fault> {
     if !value.is_finite() {
-        return Err("写入值必须为有限数值".into());
+        return Err("errors.invalidValue".into());
     }
     if !is_new(s)? {
         return bus::write_register(s, narrow(id)?, narrow(address)?, value);
@@ -259,10 +275,10 @@ pub fn write_register(s: &mut Session, id: u32, address: u32, value: f64) -> Res
         .registers
         .iter()
         .find(|r| r.address == address)
-        .ok_or("扩展没有这个寄存器")?
+        .ok_or("errors.unsupportedOperation")?
         .clone();
     if register.access != "rw" {
-        return Err("这个寄存器只读".into());
+        return Err("errors.readOnly".into());
     }
     execute(
         s,
@@ -271,7 +287,7 @@ pub fn write_register(s: &mut Session, id: u32, address: u32, value: f64) -> Res
     )
     .map(|_| ())
 }
-pub fn read_all(s: &mut Session, id: u32) -> Result<Vec<RegisterValue>, String> {
+pub fn read_all(s: &mut Session, id: u32) -> Result<Vec<RegisterValue>, Fault> {
     if !is_new(s)? {
         return bus::read_all(s, narrow(id)?);
     }
@@ -300,7 +316,7 @@ pub fn read_all(s: &mut Session, id: u32) -> Result<Vec<RegisterValue>, String> 
         })
         .collect())
 }
-pub fn poll(s: &mut Session, id: u32) -> Result<Vec<Sample>, String> {
+pub fn poll(s: &mut Session, id: u32) -> Result<Vec<Sample>, Fault> {
     if !is_new(s)? {
         return bus::poll(s, narrow(id)?);
     }
@@ -331,7 +347,7 @@ pub fn run_action(
     speed: f64,
     accel: f64,
     baud: u32,
-) -> Result<ActionResult, String> {
+) -> Result<ActionResult, Fault> {
     if !is_new(s)? {
         return bus::run_action(
             s,
@@ -353,7 +369,7 @@ pub fn run_action(
         json!({"id":id,"newId":new_id,"position":position,"speed":speed,"accel":accel,"baud":baud}),
     )?;
     Ok(ActionResult {
-        message: "扩展动作已执行".into(),
+        message: "errors.actionDone".into(),
         switched_baud: if s.baud != old_baud {
             Some(s.baud)
         } else {
@@ -363,19 +379,17 @@ pub fn run_action(
 }
 
 /// Offline preview uses exactly the same runtime and stream decoder, without a port.
-pub fn preview(source: &str, request: Value, chunks: Vec<Vec<u8>>) -> Result<Value, String> {
+pub fn preview(source: &str, request: Value, chunks: Vec<Vec<u8>>) -> Result<Value, Fault> {
     let info = extension::load_info(source)?;
     if info.api_version != 2 {
-        return Err("报文工作台需要 API 2 扩展".into());
+        return Err("errors.unsupportedOperation".into());
     }
     let rt = Runtime::new(source)?;
     let plan = rt.call("plan", request.clone())?;
     let steps = if plan.is_null() {
         vec![json!({"kind":"request","request":request})]
     } else {
-        plan.as_array()
-            .ok_or("plan 必须返回步骤数组或 null")?
-            .clone()
+        plan.as_array().ok_or("errors.invalidPlan")?.clone()
     };
     validate_plan(&steps)?;
     let mut previews = Vec::new();
@@ -391,14 +405,14 @@ pub fn preview(source: &str, request: Value, chunks: Vec<Vec<u8>>) -> Result<Val
             previews.push(step);
         }
     }
-    let encoded: Encoded = serde_json::from_value(encoded.ok_or("预览动作至少需要一个发送步骤")?)
-        .map_err(|e| e.to_string())?;
+    let encoded: Encoded = serde_json::from_value(encoded.ok_or("errors.invalidPlan")?)
+        .map_err(|e| Fault::diagnostic("errors.internal", e))?;
     let mut buffer = Vec::new();
     let mut results = Vec::new();
     for chunk in chunks {
         buffer.extend(chunk);
         if buffer.len() > MAX_BUFFER {
-            return Err("测试报文过大".into());
+            return Err("errors.invalidFrame".into());
         }
         while !buffer.is_empty() {
             let result = decode(&rt, &buffer, &encoded.context)?;
@@ -495,10 +509,11 @@ mod tests {
         };
         assert!(transfer(&rt, &mut wire, &mut vec![], &encoded)
             .unwrap_err()
-            .contains("校验失败"));
+            .code
+            .eq("project.checksumMismatch"));
         assert!(transfer(&rt, &mut wire, &mut vec![], &encoded)
             .unwrap_err()
-            .contains("超时"));
+            .is_timeout());
         encoded.expect_response = false;
         assert!(transfer(&rt, &mut wire, &mut vec![], &encoded)
             .unwrap()
@@ -523,10 +538,14 @@ mod tests {
         let rt=Runtime::new("globalThis.Extension={encode(){throw Error('user checksum error')},decode(){return {status:'frame',consumed:0}}}").unwrap();
         assert!(encode(&rt, json!({}))
             .unwrap_err()
+            .detail
+            .as_deref()
+            .unwrap_or("")
             .contains("user checksum error"));
         assert!(decode(&rt, &[1], &Value::Null)
             .unwrap_err()
-            .contains("consumed"));
+            .code
+            .eq("errors.extensionInvalid"));
     }
     #[test]
     fn api_two_metadata_keeps_wide_action_addresses() {
@@ -549,7 +568,8 @@ mod tests {
         let source = source.replace("apiVersion:2", "apiVersion:99");
         assert!(extension::load_info(&source)
             .unwrap_err()
-            .contains("不支持扩展 API"));
+            .code
+            .eq("errors.extensionInvalid"));
     }
 
     struct Port(Wire);

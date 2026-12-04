@@ -1,3 +1,4 @@
+import type { ErrorMessage } from "./errors";
 export interface CatalogEntry {
   id: string;
   name: string;
@@ -87,7 +88,7 @@ export interface ExtensionInfo {
 export interface RegisterValue {
   address: number;
   value: number | null;
-  error: string | null;
+  error: ErrorMessage | null;
 }
 
 export interface Sample {
@@ -99,6 +100,6 @@ export interface Sample {
 }
 
 export interface ActionResult {
-  message: string;
+  message: ErrorMessage;
   switchedBaud: number | null;
 }

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { t } from "./i18n";
+import { t, AppError } from "./i18n";
+import { extensionError, type ErrorMessage } from "./errors";
 import type { ActionResult, Catalog, ExtensionInfo, RegisterValue, Sample } from "./types";
 
 function desktopApp() {
@@ -10,12 +11,12 @@ async function inApp<T>(command: string, args?: Record<string, unknown>): Promis
   if (desktopApp()) return invoke<T>(command, args);
   if (command === "fetch_catalog" && typeof args?.url === "string") {
     const response = await fetch(args.url, { cache: "no-store" });
-    if (!response.ok) throw new Error(t("目录请求失败：HTTP {status}", { status: response.status }));
+    if (!response.ok) throw new AppError("api.catalogRequestFailedHttp", { status: response.status });
     return response.json() as Promise<T>;
   }
   if (command === "load_extension" && typeof args?.url === "string") {
     const response = await fetch(args.url, { cache: "no-store" });
-    if (!response.ok) throw new Error(t("扩展请求失败：HTTP {status}", { status: response.status }));
+    if (!response.ok) throw new AppError("api.extensionRequestFailedHttp", { status: response.status });
     return await installSource(await response.text(), args.url) as T;
   }
   if (command === "install_extension" && typeof args?.source === "string" && typeof args.url === "string") {
@@ -40,23 +41,23 @@ async function inApp<T>(command: string, args?: Record<string, unknown>): Promis
   }
   if (command === "list_ports") return [] as T;
   if (command === "disconnect") return undefined as T;
-  throw new Error(t("串口功能需要在桌面应用里使用"));
+  throw new AppError("api.serialPortWorksInDesktopApp");
 }
 
 function workerCall(args: Record<string, unknown>): Promise<unknown> {
   return new Promise((resolve,reject) => {
     const worker=new Worker(new URL('./extension-worker.ts',import.meta.url),{type:'module'});
-    const timer=setTimeout(()=>{worker.terminate();reject(new Error(t("扩展脚本执行超时")));},3000);
+    const timer=setTimeout(()=>{worker.terminate();reject(new AppError("api.extensionScriptTimedOut"));},3000);
     const finish=()=>{clearTimeout(timer);worker.terminate();};
-    worker.onmessage=event=>{finish();if(event.data.error)reject(new Error(event.data.error));else resolve(event.data.info ?? event.data.result);};
-    worker.onerror=event=>{finish();reject(new Error(event.message));};worker.postMessage(args);
+    worker.onmessage=event=>{finish();if(event.data.error)reject(event.data.error);else resolve(event.data.info ?? event.data.result);};
+    worker.onerror=event=>{finish();reject(extensionError(event.message));};worker.postMessage(args);
   });
 }
 async function inspectSource(source: string): Promise<ExtensionInfo> {
   const info=await workerCall({source}) as ExtensionInfo;
   info.operations ??= {};info.extraActions ??=[];info.resources ??=[];return info;
 }
-export interface PreviewResult {encoded:{tx:number[];expectResponse:boolean;timeoutMs:number;context:unknown};plan:unknown;steps?:{kind:string;encoded?:{tx:number[]};ms?:number;baud?:number}[];results:{status:string;consumed:number;value?:unknown;error?:string;matched?:boolean}[];remaining:number[]}
+export interface PreviewResult {encoded:{tx:number[];expectResponse:boolean;timeoutMs:number;context:unknown};plan:unknown;steps?:{kind:string;encoded?:{tx:number[]};ms?:number;baud?:number}[];results:{status:string;consumed:number;value?:unknown;error?:ErrorMessage;matched?:boolean}[];remaining:number[]}
 const packageResources=new Map<string,{name:string;bytes:Uint8Array}>();
 export function resolvePackageResources(info: ExtensionInfo, assets: Record<string,Uint8Array> = {}): ExtensionInfo {
   packageResources.clear();
@@ -68,7 +69,7 @@ export function resolvePackageResources(info: ExtensionInfo, assets: Record<stri
 async function openResource(url:string) {
   const resource=packageResources.get(url);
   if(!resource)return inApp<void>('open_external',{url});
-  if(desktopApp() && /\.(pdf|txt|md|csv|png|jpe?g|webp)$/i.test(resource.name))return invoke<void>('open_package_resource',{name:resource.name,bytes:Array.from(resource.bytes)});
+  if(desktopApp() && /\.(pdf|txt|md|csv|png|jpe?g|webp)$/i.test(resource.name))return inApp<void>('open_package_resource',{name:resource.name,bytes:Array.from(resource.bytes)});
   const href=URL.createObjectURL(new Blob([Uint8Array.from(resource.bytes)]));const a=document.createElement('a');a.href=href;a.download=resource.name;a.click();setTimeout(()=>URL.revokeObjectURL(href),1000);
 }
 
@@ -82,7 +83,7 @@ export const api = {
   fetchCatalog: (url: string) => inApp<Catalog>("fetch_catalog", { url }),
   fetchText: async (url: string) => {
     const response = await fetch(url, { cache: "no-store" });
-    if (!response.ok) throw new Error(t("订阅请求失败：HTTP {status}", { status: response.status }));
+    if (!response.ok) throw new AppError("api.subscriptionRequestFailedHttp", { status: response.status });
     return response.text();
   },
   loadExtension: (url: string) => inApp<ExtensionInfo>("load_extension", { url }),

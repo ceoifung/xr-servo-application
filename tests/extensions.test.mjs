@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'vite';
 import { strToU8, zipSync } from 'fflate';
-const server=await createServer({server:{middlewareMode:true},appType:'custom'});
+const server=await createServer({server:{middlewareMode:true,hmr:false},appType:'custom'});
 after(()=>server.close());
 const project=await server.ssrLoadModule('/src/extension-project.ts');
 const packages=await server.ssrLoadModule('/src/extension-package.ts');
@@ -20,7 +20,7 @@ test('default frames, partial input, noise, wrong ID, bad check, coalesced frame
  const result=ext.decode({buffer:reply.concat(reply),context:encoded.context});assert.equal(result.consumed,reply.length);assert.equal(result.value,0x1234);
  assert.equal(ext.decode({buffer:[99,...reply],context:encoded.context}).consumed,1);
  const wrong=response(p,ext,'readRegister',{id:2,address:0},[0,0]);assert.equal(ext.decode({buffer:wrong,context:encoded.context}).matched,false);
- const bad=reply.slice();bad[bad.length-3]^=1;assert.equal(ext.decode({buffer:bad,context:encoded.context}).error,'校验失败');
+ const bad=reply.slice();bad[bad.length-3]^=1;assert.equal(ext.decode({buffer:bad,context:encoded.context}).error.code,'project.checksumMismatch');
 });
 test('known CRC check vectors independent of frame families',()=>{
  const p=project.newProject();p.checksum={...p.checksum,kind:'crc',width:16,poly:0x8005,init:0xffff,refin:true,refout:true,xorout:0};
@@ -56,11 +56,11 @@ test('escaped reserved data and an escape split across input chunks',()=>{
 });
 test('reject incompatible versions, traversal and invalid form data; legacy packages remain valid',()=>{
  const p=project.newProject(),source=project.compileProject(p),pack=packages.projectPackage(p,source);
- assert.throws(()=>packages.decodePackage(packages.encodePackage(pack),'0.1.0'),/需要软件 0.2.0/);
- const newer={...pack,manifest:{...pack.manifest,apiVersion:99}};assert.throws(()=>packages.decodePackage(packages.encodePackage(newer),'0.2.0'),/版本/);
- assert.throws(()=>packages.decodePackage(zipSync({'../evil':strToU8('x'),'extension.js':strToU8(source)}),'0.2.0'),/路径/);
+ assert.throws(()=>packages.decodePackage(packages.encodePackage(pack),'0.1.0'),error=>error.messageKey==='package.thisExtensionNeedsAppOrNewer' && error.vars.version==='0.2.0');
+ const newer={...pack,manifest:{...pack.manifest,apiVersion:99}};assert.throws(()=>packages.decodePackage(packages.encodePackage(newer),'0.2.0'),error=>error.messageKey==='package.thisPackageOrApiVersionIs');
+ assert.throws(()=>packages.decodePackage(zipSync({'../evil':strToU8('x'),'extension.js':strToU8(source)}),'0.2.0'),error=>error.messageKey==='package.packagePathFileCountOrUnpacked');
  assert.equal(packages.decodePackage(zipSync({'old/extension.js':strToU8('globalThis.Extension = class {getInfo(){}}')}),'0.2.0').manifest,undefined);
- p.registers.push(structuredClone(p.registers[0]));assert.throws(()=>project.compileProject(p),/重复地址/);
+ p.registers.push(structuredClone(p.registers[0]));assert.throws(()=>project.compileProject(p),error=>error.messageKey==='project.duplicateAddress');
 });
 test('generate foreign protocol fixture for Boa and serial transport regression',async()=>{
  const p=project.newProject();p.id='custom-wire-demo';p.name='开放协议示例';p.checksum.kind='custom';p.checksum.customSize=2;p.hooks.calculateCheck='let a=17,b=29;for(const v of bytes){a=(a+v)&255;b=(b^a)&255;}return [a,b];';

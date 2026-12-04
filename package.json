@@ -7,8 +7,12 @@
     "dev": "concurrently -k -n ext,app \"npm run serve:extensions\" \"tauri dev\"",
     "serve:extensions": "serve extensions -l 8787 --cors --no-clipboard",
     "vite:dev": "vite",
-    "vite:build": "vite build",
-    "tauri": "tauri"
+    "vite:build": "npm run i18n:check && npm run typecheck && vite build",
+    "tauri": "tauri",
+    "i18n:check": "node scripts/check-i18n.mjs",
+    "i18n:sync-sdk": "node scripts/sync-sdk-locales.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",

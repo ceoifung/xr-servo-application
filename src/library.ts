@@ -1,7 +1,7 @@
 import { decodePackage, downloadPackage, type ExtensionPackage } from "./extension-package";
 import type { ExtensionProject } from "./extension-project";
 import { api } from "./api";
-import { t } from "./i18n";
+import { t, AppError } from "./i18n";
 import type { Catalog, CatalogEntry, ExtensionInfo } from "./types";
 
 export const OFFICIAL_CATALOG = "https://ceoifung.github.io/servo_sdk/extensions/catalog.json";
@@ -62,12 +62,12 @@ function rustTarget() {
 }
 
 async function fetchUpdateManifest() {
-  let lastError = t("没有取到软件版本清单。");
+  let lastError = t("library.couldNotGetAppVersionList");
   for (const endpoint of UPDATE_ENDPOINTS) {
     try {
       const response = await fetch(endpoint, { cache: "no-store" });
       if (!response.ok) {
-        lastError = t("版本清单返回 {status}。", { status: response.status });
+        lastError = t("library.versionListReturned", { status: response.status });
         continue;
       }
       return await response.json() as {
@@ -76,10 +76,10 @@ async function fetchUpdateManifest() {
         platforms?: Record<string, { url?: string }>;
       };
     } catch {
-      lastError = t("版本清单没有下载成功。");
+      lastError = t("library.versionListDidNotDownload");
     }
   }
-  throw new Error(lastError);
+  throw new AppError("library.versionListDidNotDownload");
 }
 
 export interface UpdateSource {
@@ -91,6 +91,7 @@ export interface UpdateSource {
 export interface UpdateCheck {
   source: UpdateSource | null;
   message: string;
+  tone: "ok" | "bad" | "neutral";
 }
 
 export async function fetchAppRelease(target: string): Promise<AppRelease | null> {
@@ -108,7 +109,7 @@ export async function checkAppUpdate(): Promise<UpdateCheck> {
   const { check } = await import("@tauri-apps/plugin-updater");
   try {
     const update = await check();
-    if (!update) return { source: null, message: t("已经是最新。") };
+    if (!update) return { source: null, message: t("common.alreadyUpToDate"), tone: "ok" };
     return {
       source: {
         version: update.version.replace(/^v/, ""),
@@ -129,14 +130,15 @@ export async function checkAppUpdate(): Promise<UpdateCheck> {
           });
         },
       },
-      message: t("软件可以更新到 {version}。", { version: update.version }),
+      message: t("library.appCanUpdateTo", { version: update.version }),
+      tone: "neutral",
     };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     if (/could not fetch|update endpoint|timed out|dns|connect/i.test(detail)) {
-      return { source: null, message: t("版本清单没有取到，检查网络后再试。") };
+      return { source: null, message: t("library.couldNotReachVersionListCheck"), tone: "bad" };
     }
-    return { source: null, message: t("软件更新没有完成：{detail}", { detail }) };
+    return { source: null, message: t("library.appUpdateDidNotFinish", { detail }), tone: "bad" };
   }
 }
 
@@ -196,7 +198,7 @@ async function writeStore(store: string,key: string,value: unknown): Promise<voi
   await new Promise<void>((resolve,reject)=>{
     const tx=db.transaction(store,"readwrite");
     tx.oncomplete=()=>{db.close();resolve();};
-    tx.onerror=tx.onabort=()=>{db.close();reject(tx.error || new Error(t("本地存储未完成")));};
+    tx.onerror=tx.onabort=()=>{db.close();reject(tx.error || new AppError("library.localStorageDidNotFinish"));};
     tx.objectStore(store).put(value,key);
   });
 }
@@ -311,9 +313,9 @@ export interface DownloadProgress {
 export interface UpdateChange {
   name: string;
   kind: "added" | "updated" | "removed";
-  detail: string;
-  /** detail 里的 {version} 占位要填的版本号。 */
-  version?: string;
+  from?: string;
+  to?: string;
+  content?: boolean;
 }
 
 export interface SubscriptionListing {
@@ -327,16 +329,18 @@ export function diffCatalog(local: CatalogEntry[], remote: CatalogEntry[]): Upda
   const remoteIds = new Set(remote.map((item) => item.id));
   for (const item of remote) {
     const previous = localById.get(item.id);
-    // detail 会被 App 的 summarize() 再交给 t() 翻译，所以这里给中文原文即可。
-    // 版本号是用户数据，用 {version} 占位并另存一份，翻译时原样填回去。
-    if (!previous) changes.push({ name: item.name, kind: "added", detail: "新型号" });
+    if (!previous) changes.push({ name: item.name, kind: "added" });
     else if (previous.version !== item.version) {
-      const detail = previous.version && item.version ? "{version} → {version}" : previous.version ? "{version} → 新版本" : "旧版本 → {version}";
-      changes.push({ name: item.name, kind: "updated", detail, version: item.version || previous.version });
+      changes.push({
+        name: item.name,
+        kind: "updated",
+        from: previous.version || undefined,
+        to: item.version || undefined,
+      });
     }
   }
   for (const item of local) {
-    if (!remoteIds.has(item.id)) changes.push({ name: item.name, kind: "removed", detail: "将从列表移除" });
+    if (!remoteIds.has(item.id)) changes.push({ name: item.name, kind: "removed" });
   }
   return changes;
 }
@@ -350,15 +354,15 @@ export async function listSubscription(url: string): Promise<SubscriptionListing
       entries: catalog.extensions.map((raw) => ({ ...raw, url: resolveAgainst(url, raw.url), cover: resolveAgainst(url, raw.cover) })),
     };
   }
-  if (!text.includes("getInfo")) throw new Error(t("这不是一个订阅地址。"));
+  if (!text.includes("getInfo")) throw new AppError("library.thisIsNotSubscriptionUrl");
   const info = await api.inspectExtension(text);
   return {
     script: text,
     entries: [{
       id: info.id || url,
-      name: info.name || t("自定义型号"),
+      name: info.name || t("library.customModel"),
       version: info.version || "",
-      description: info.description || t("自己订阅的型号"),
+      description: info.description || t("library.modelFromYourOwnSubscription"),
       url,
       cover: resolveAgainst(url, info.cover || ""),
       capabilities: [],
@@ -384,14 +388,14 @@ export async function downloadSubscription(url: string, onProgress?: (progress: 
     }
     return entries;
   }
-  if (!text.includes("getInfo")) throw new Error(t("这不是一个订阅地址。"));
-  onProgress?.({ done: 0, total: 1, name: t("扩展") });
+  if (!text.includes("getInfo")) throw new AppError("library.thisIsNotSubscriptionUrl");
+  onProgress?.({ done: 0, total: 1, name: t("library.extensionWord") });
   const info = await api.inspectExtension(text);
   const entry: CatalogEntry = {
     id: info.id || url,
-    name: info.name || t("自定义型号"),
+    name: info.name || t("library.customModel"),
     version: info.version || "",
-    description: info.description || t("自己订阅的型号"),
+    description: info.description || t("library.modelFromYourOwnSubscription"),
     url,
     cover: resolveAgainst(url, info.cover || ""),
     capabilities: [],
@@ -437,9 +441,9 @@ function entryFromInfo(info: ExtensionInfo, url: string, cover: string): Catalog
   if (info.operations.setCenter) capabilities.push("center");
   return {
     id: info.id || url,
-    name: info.name || t("本地型号"),
+    name: info.name || t("library.localModel"),
     version: info.version || "",
-    description: info.description || t("从本地扩展包加载，用于调试。"),
+    description: info.description || t("library.loadedFromLocalPackageForTesting"),
     url,
     cover,
     capabilities,
@@ -451,7 +455,7 @@ export async function importLocalPackage(file: File): Promise<CatalogEntry> {
     ? {source:await file.text(),assets:{}}
     : decodePackage(new Uint8Array(await file.arrayBuffer()), __APP_VERSION__);
   const info = await api.inspectExtension(pkg.source);
-  if(pkg.manifest && (info.apiVersion !== pkg.manifest.apiVersion || info.id !== pkg.manifest.id || info.version !== pkg.manifest.version)) throw new Error(t("脚本信息与扩展包清单不一致"));
+  if(pkg.manifest && (info.apiVersion !== pkg.manifest.apiVersion || info.id !== pkg.manifest.id || info.version !== pkg.manifest.version)) throw new AppError("library.scriptDoesNotMatchPackageManifest");
   let cover='';
   const imageName=Object.keys(pkg.assets).find(path=>/^cover\.(png|jpe?g|webp)$/i.test(path.split('/').pop() || ''));
   if(imageName) cover=bytesToDataUrl(pkg.assets[imageName], imageName.endsWith('.png')?'image/png':imageName.endsWith('.webp')?'image/webp':'image/jpeg');
@@ -465,7 +469,7 @@ export async function importLocalPackage(file: File): Promise<CatalogEntry> {
 
 export async function exportLocalPackage(entry: CatalogEntry): Promise<void> {
   const saved=await readPackage(entry.url);
-  if(!saved)throw new Error(t('本地没有这个扩展包。'));
+  if(!saved)throw new AppError("library.thisExtensionPackageIsNotStored");
   const assets={...saved.assets};
   if(saved.cover.startsWith('data:') && !Object.keys(assets).some(path=>/^cover\./.test(path))) {
     const name=saved.cover.startsWith('data:image/webp')?'cover.webp':saved.cover.startsWith('data:image/jpeg')?'cover.jpg':'cover.png';

@@ -1,30 +1,16 @@
 /* Shared generated extension runtime: no browser APIs, serial access or host CRC. */
-// messages 由宿主（compileProject）按界面语言翻好注入，模板里用 %s 占位。
-// 没注入时退回中文原文，直接跑运行时也不会崩。
-const DEFAULT_MESSAGES = {
-  bytesArray: '字节必须为 0–255 的整数数组',
-  hexByte: '十六进制字节无效：%s',
-  fieldOverflow: '字段数值超出 %s 字节范围：%s',
-  noRegister: '没有寄存器 %s',
-  noCommand: '没有定义指令 %s',
-  checksumMismatch: '校验失败',
-  deviceError: '设备返回错误 %s',
-};
-// 用 replace 而不是自己拼，是为了让非拉丁语言的语序也能正确落位。
-const fill = (template, ...args) => {
-  let i = 0;
-  return String(template).replace(/%s/g, () => (i < args.length ? String(args[i++]) : '%s'));
-};
-function createXrExtension(project, hooks, messages) {
+// Generated packages carry message codes, never the author's current UI language.
+const message = (code, params = {}) => ({ code, params });
+const failure = (code, params = {}) => Object.assign(new Error(code), message(code, params));
+function createXrExtension(project, hooks) {
   const p = project;
-  const M = { ...DEFAULT_MESSAGES, ...(messages || {}) };
   const bytes = (value) => {
-    if (!Array.isArray(value) || value.some(n => !Number.isInteger(n) || n < 0 || n > 255)) throw Error(M.bytesArray);
+    if (!Array.isArray(value) || value.some(n => !Number.isInteger(n) || n < 0 || n > 255)) throw failure("project.bytesMustBeArrayOfIntegers");
     return value;
   };
-  const hex = s => bytes(s.trim() ? s.trim().split(/[\s,]+/).map(n => { if (!/^(?:0x)?[a-f\d]{1,2}$/i.test(n)) throw Error(fill(M.hexByte, n)); return parseInt(n.replace(/^0x/i, ''), 16); }) : []);
+  const hex = s => bytes(s.trim() ? s.trim().split(/[\s,]+/).map(n => { if (!/^(?:0x)?[a-f\d]{1,2}$/i.test(n)) throw failure("project.invalidHexByte", {value:n}); return parseInt(n.replace(/^0x/i, ''), 16); }) : []);
   function pack(n, width, endian) {
-    if (!Number.isSafeInteger(n) || width < 1 || width > 6 || n < 0 || n >= Math.pow(256, width)) throw Error(fill(M.fieldOverflow, width, n));
+    if (!Number.isSafeInteger(n) || width < 1 || width > 6 || n < 0 || n >= Math.pow(256, width)) throw failure("project.valueExceedsByteRange", {width,value:n});
     const a = []; for (let i = 0; i < width; i++) { a.push(n % 256); n = Math.floor(n / 256); }
     return endian === 'big' ? a.reverse() : a;
   }
@@ -55,15 +41,15 @@ function createXrExtension(project, hooks, messages) {
   function checksumSpan(frame, checkOffset) {
     const start=p.checksum.start < 0 ? frame.length+p.checksum.start : p.checksum.start;
     const end=p.checksum.end === 'checksum' ? checkOffset : p.checksum.end < 0 ? frame.length+p.checksum.end : p.checksum.end;
-    if (start<0 || end<start || end>frame.length) throw Error('校验覆盖区间无效');
+    if (start<0 || end<start || end>frame.length) throw failure("errors.invalidFrame");
     const size=hooks.calculateCheck ? p.checksum.customSize : p.checksum.kind==='none' ? 0 : p.checksum.width/8;
-    if(size && start<checkOffset+size && end>checkOffset)throw Error('覆盖区间不能包含校验字段；特殊残差校验请使用高级编解码脚本');
+    if(size && start<checkOffset+size && end>checkOffset)throw failure("errors.invalidFrame");
     return frame.slice(start,end);
   }
   function numeric(value, r, encode) {
     const size=r.size, type=r.type || (r.signed ? 'int':'uint'), endian=r.endian || p.endian;
     if (encode) {
-      if (!Number.isFinite(value) || (r.min !== undefined && value<r.min) || (r.max !== undefined && value>r.max)) throw Error('参数超出范围');
+      if (!Number.isFinite(value) || (r.min !== undefined && value<r.min) || (r.max !== undefined && value>r.max)) throw failure("errors.invalidValue");
       let raw=(value-(r.offset || 0))/r.scale;
       if (type === 'float32' || type === 'float64') {
         const view=new DataView(new ArrayBuffer(size));
@@ -72,15 +58,15 @@ function createXrExtension(project, hooks, messages) {
       }
       raw=Math.round(raw);
       const signed=type==='int';
-      if (signed && (raw < -Math.pow(2,size*8-1) || raw>=Math.pow(2,size*8-1))) throw Error('有符号参数溢出');
+      if (signed && (raw < -Math.pow(2,size*8-1) || raw>=Math.pow(2,size*8-1))) throw failure("errors.invalidValue");
       if (raw<0 && signed) raw+=Math.pow(256,size);
       return pack(raw,size,endian);
     }
-    if (value.length !== size) throw Error('回读参数长度不符');
+    if (value.length !== size) throw failure("errors.invalidFrame");
     let raw;
     if (type === 'float32' || type === 'float64') { const view=new DataView(Uint8Array.from(value).buffer); raw=type==='float32' ? view.getFloat32(0,endian==='little') : view.getFloat64(0,endian==='little'); }
     else { raw=unpack(value,endian); if (type==='int' && raw>=Math.pow(2,size*8-1)) raw-=Math.pow(256,size); }
-    const display=raw*r.scale+(r.offset || 0); if (!Number.isFinite(display)) throw Error('回读参数不是有限数值'); return display;
+    const display=raw*r.scale+(r.offset || 0); if (!Number.isFinite(display)) throw failure("errors.invalidValue"); return display;
   }
   function escapeBody(body) {
     if (!p.escape.enabled) return body;
@@ -92,12 +78,12 @@ function createXrExtension(project, hooks, messages) {
     for(let i=0;i<body.length;i++) { let b=body[i]; if (b===p.escape.byte) { if (i+1===body.length) break; b=body[++i] ^ p.escape.xor; } out.push(b);ends.push(i+1); }
     return {body:out,ends};
   }
-  const register = address => { const r=p.registers.find(r=>r.address===address); if(!r) throw Error(fill(M.noRegister, address)); return r; };
+  const register = address => { const r=p.registers.find(r=>r.address===address); if(!r) throw failure("project.noRegister", {address}); return r; };
   const action = operation => p.actions.find(a=>a.id===operation.replace(/^extra:/,''));
   function encode(request) {
     if (hooks.encode) return hooks.encode(request);
     const {operation,args}=request;
-    const a=action(operation); if(!a) throw Error(fill(M.noCommand, operation));
+    const a=action(operation); if(!a) throw failure("project.noCommand", {name:operation});
     let data=hex(a.data || '');
     let r;
     if (operation==='readRegister' || operation==='writeRegister') r=register(args.address);
@@ -122,7 +108,7 @@ function createXrExtension(project, hooks, messages) {
     out.push(...footer);
     if(lengthOffset>=0) { const f=p.tx.fields.find(f=>f.kind==='length');out.splice(lengthOffset,f.size,...pack(out.length+p.tx.lengthAdjust,f.size,f.endian || p.endian)); }
     const context={id:args.id,operation,command:a.responseCommand === undefined ? a.command : a.responseCommand,address:args.address === undefined ? a.address || 0 : args.address,register:r || null};
-    if(checkOffset>=0) { const sum=check(checksumSpan(out,checkOffset),context);const expected=hooks.calculateCheck ? p.checksum.customSize : p.checksum.kind==='none' ? 0 : p.checksum.width/8;if(sum.length!==expected) throw Error('校验结果长度不符');out.splice(checkOffset,sum.length,...sum); }
+    if(checkOffset>=0) { const sum=check(checksumSpan(out,checkOffset),context);const expected=hooks.calculateCheck ? p.checksum.customSize : p.checksum.kind==='none' ? 0 : p.checksum.width/8;if(sum.length!==expected) throw failure("errors.invalidFrame");out.splice(checkOffset,sum.length,...sum); }
     const body=out.slice(header.length,out.length-footer.length);
     return {tx:header.concat(escapeBody(body),footer),expectResponse:a.expectResponse && args.id!==p.broadcastId,timeoutMs:a.timeoutMs || p.timeoutMs,context};
   }
@@ -141,31 +127,31 @@ function createXrExtension(project, hooks, messages) {
       if(f.kind==='length') { total=unpack(body.slice(offset,offset+size),f.endian || p.endian)-p.rx.lengthAdjust;break; }
       offset+=size;
     }
-    if(!total) throw Error('接收帧需要长度字段或固定帧长');
-    if(total<header.length+footer.length || total>16384) return {status:'discard',consumed:1,error:'接收长度无效'};
+    if(!total) throw failure("errors.invalidFrame");
+    if(total<header.length+footer.length || total>16384) return {status:'discard',consumed:1,error:message("errors.invalidFrame")};
     const bodyLength=total-header.length-footer.length;
     if(body.length<bodyLength) return more;
     const bodyWireLength=bodyLength ? unescaped.ends[bodyLength-1] : 0;
     const consumed=header.length+bodyWireLength+footer.length;
     if(buffer.length<consumed) return more;
-    if(footer.some((b,i)=>b!==buffer[header.length+bodyWireLength+i])) return {status:'discard',consumed:1,error:'帧尾不符'};
+    if(footer.some((b,i)=>b!==buffer[header.length+bodyWireLength+i])) return {status:'discard',consumed:1,error:message("errors.invalidFrame")};
     const frame=header.concat(body.slice(0,bodyLength),footer), fields={};
     offset=header.length; let checkOffset=-1,expected=[];
     for(let i=0;i<p.rx.fields.length;i++) {
       const f=p.rx.fields[i];
       let size=f.kind==='checksum' ? (hooks.calculateCheck ? p.checksum.customSize : p.checksum.kind==='none' ? 0 : p.checksum.width/8) : f.kind==='constant' ? hex(f.value||'').length : f.size;
       if(f.kind==='data') { const tail=p.rx.fields.slice(i+1).reduce((s,f)=>s+(f.kind==='checksum' ? (hooks.calculateCheck?p.checksum.customSize:p.checksum.kind==='none'?0:p.checksum.width/8):f.kind==='constant'?hex(f.value||'').length:f.size),0);size=total-footer.length-offset-tail; }
-      if(size<0 || offset+size>total-footer.length) return {status:'discard',consumed,error:'接收字段长度不符'};
+      if(size<0 || offset+size>total-footer.length) return {status:'discard',consumed,error:message("errors.invalidFrame")};
       const part=frame.slice(offset,offset+size);
       if(f.kind==='checksum') {checkOffset=offset;expected=part;}
-      else if(f.kind==='constant') {if(part.some((b,j)=>b!==hex(f.value||'')[j])) return {status:'discard',consumed,error:'固定字节不符'};}
+      else if(f.kind==='constant') {if(part.some((b,j)=>b!==hex(f.value||'')[j])) return {status:'discard',consumed,error:message("errors.invalidFrame")};}
       else fields[f.kind]=f.kind==='data' ? part : unpack(part,f.endian || p.endian);
       offset+=size;
     }
-    if(checkOffset>=0) { const actual=check(checksumSpan(frame,checkOffset),context);if(actual.length!==expected.length || actual.some((b,i)=>b!==expected[i])) return {status:'discard',consumed,error:M.checksumMismatch}; }
+    if(checkOffset>=0) { const actual=check(checksumSpan(frame,checkOffset),context);if(actual.length!==expected.length || actual.some((b,i)=>b!==expected[i])) return {status:'discard',consumed,error:message("project.checksumMismatch")}; }
     const matched=(fields.id===undefined || fields.id===context.id) && (!p.rx.matchCommand || fields.command===undefined || fields.command===context.command) && (!p.rx.matchAddress || fields.address===undefined || fields.address===context.address);
     if(!matched) return {status:'frame',consumed,matched:false,value:null};
-    if(fields.status) return {status:'frame',consumed,error:fill(M.deviceError, fields.status)};
+    if(fields.status) return {status:'frame',consumed,error:message("project.deviceReturnedError", {status:fields.status})};
     const value=context.operation==='readRegister' ? numeric(fields.data || [],context.register,false) : context.operation==='ping' ? true : null;
     return {status:'frame',consumed,matched:true,value};
   }

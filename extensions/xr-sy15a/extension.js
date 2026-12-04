@@ -21,39 +21,39 @@ globalThis.Extension = class Extension {
         setBaud: { address: 30, size: 1, encode: "map", map: baudMap, apply: "reboot" }
       },
       buttons: [
-        { id: "move", group: "motion", label: "转到" },
-        { id: "torqueOn", group: "motion", label: "使能扭矩" },
-        { id: "torqueOff", group: "motion", label: "释放扭矩" },
-        { id: "setId", group: "config", label: "修改 ID", input: "id" },
-        { id: "setBaud", group: "config", label: "修改波特率", input: "baud" }
+        { id: "move", group: "motion", label: "转到", key: "btn.move" },
+        { id: "torqueOn", group: "motion", label: "使能扭矩", key: "btn.torqueOn" },
+        { id: "torqueOff", group: "motion", label: "释放扭矩", key: "btn.torqueOff" },
+        { id: "setId", group: "config", label: "修改 ID", input: "id", key: "btn.setId" },
+        { id: "setBaud", group: "config", label: "修改波特率", input: "baud", key: "btn.setBaud" }
       ],
       resources: [],
       registers: [
-        row(5, "舵机ID", "rw", 1, false, { role: "id" }),
-        row(6, "堵转保护时间", "rw", 1, false),
-        row(9, "最小角度限制", "rw", 2, false),
-        row(11, "最大角度限制", "rw", 2, false),
-        row(13, "温度保护阈值", "rw", 1, false),
-        row(14, "电压下限", "rw", 1, false),
-        row(15, "电压上限", "rw", 1, false),
-        row(16, "最大扭矩", "rw", 2, false),
-        row(19, "卸载条件", "rw", 1, false),
-        row(20, "中位调整", "rw", 2, true),
-        row(30, "波特率", "rw", 1, false, { role: "baud" }),
-        row(40, "扭矩开关", "rw", 1, false),
-        row(42, "目标位置", "rw", 2, false),
-        row(44, "运行时间", "rw", 2, false),
-        row(46, "当前电流", "r", 2, false, { role: "current", chart: true, chartDefault: false, gauge: { min: 0, max: 5 } }),
-        row(48, "锁标志", "r", 1, false),
-        row(56, "当前位置", "r", 2, false, { role: "position", chart: true }),
-        row(58, "当前速度", "r", 2, false, { role: "speed", chart: true }),
-        row(62, "当前电压", "r", 1, false, { role: "voltage", scale: 0.1, unit: "V", chart: true, chartDefault: false, gauge: { min: 0, max: 12 } }),
-        row(63, "当前温度", "r", 1, false, { role: "temperature", unit: "℃", chart: true, chartDefault: false, gauge: { min: 0, max: 100 } })
+        row(5, "id", "舵机ID", "rw", 1, false, { role: "id" }),
+        row(6, "stallProtectionTime", "堵转保护时间", "rw", 1, false),
+        row(9, "minAngleLimit", "最小角度限制", "rw", 2, false),
+        row(11, "maxAngleLimit", "最大角度限制", "rw", 2, false),
+        row(13, "temperatureProtectionThreshold", "温度保护阈值", "rw", 1, false),
+        row(14, "minVoltage", "电压下限", "rw", 1, false),
+        row(15, "maxVoltage", "电压上限", "rw", 1, false),
+        row(16, "maxTorque", "最大扭矩", "rw", 2, false),
+        row(19, "unloadCondition", "卸载条件", "rw", 1, false),
+        row(20, "centerAdjust", "中位调整", "rw", 2, true),
+        row(30, "baud", "波特率", "rw", 1, false, { role: "baud" }),
+        row(40, "torqueEnable", "扭矩开关", "rw", 1, false),
+        row(42, "targetPosition", "目标位置", "rw", 2, false),
+        row(44, "runTime", "运行时间", "rw", 2, false),
+        row(46, "current", "当前电流", "r", 2, false, { role: "current", chart: true, chartDefault: false, gauge: { min: 0, max: 5 } }),
+        row(48, "lock", "锁标志", "r", 1, false),
+        row(56, "position", "当前位置", "r", 2, false, { role: "position", chart: true }),
+        row(58, "speed", "当前速度", "r", 2, false, { role: "speed", chart: true }),
+        row(62, "voltage", "当前电压", "r", 1, false, { role: "voltage", scale: 0.1, unit: "V", chart: true, chartDefault: false, gauge: { min: 0, max: 12 } }),
+        row(63, "temperature", "当前温度", "r", 1, false, { role: "temperature", unit: "℃", chart: true, chartDefault: false, gauge: { min: 0, max: 100 } })
       ]
     };
   }
 };
 
-function row(address, name, access, size, signed, extra) {
-  return Object.assign({ address, name, area: "", access, size, signed, scale: 1 }, extra || {});
+function row(address, id, name, access, size, signed, extra) {
+  return Object.assign({ address, id, name, area: "", access, size, signed, scale: 1 }, extra || {});
 }

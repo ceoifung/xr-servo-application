@@ -1,0 +1,12 @@
+{
+  "strings": {
+    "cap.position": "位置",
+    "cap.speed": "速度",
+    "cap.torque": "扭矩",
+    "cap.voltage": "电压",
+    "cap.temperature": "温度",
+    "cap.current": "电流",
+    "cap.center": "中值"
+  },
+  "models": {}
+}
