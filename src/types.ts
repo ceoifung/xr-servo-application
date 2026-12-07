@@ -69,6 +69,7 @@ export interface ExtensionInfo {
   protocol: { family: string; txHeader: number[]; rxHeader: number[]; endian: string };
   motion: { min: number; max: number; center: number; speed?: number | null; accel?: number | null };
   registers: RegisterDef[];
+  rows?: ViewRow[];
   operations: {
     move?: { address: number; fields: MoveField[] } | null;
     torqueOn?: ByteWrite | null;
@@ -85,6 +86,27 @@ export interface ExtensionInfo {
   buttons?: { id: string; group: string; label: string; key?: string; input?: string }[];
 }
 
+export interface ViewRow {
+  id: string;
+  name: string;
+  access: string;
+  unit: string;
+  role?: string;
+  chart?: boolean;
+  chartDefault?: boolean;
+  gauge?: GaugeSpec | null;
+}
+
+export interface ParameterRow {
+  id: string;
+  name: string;
+  access: string;
+  unit: string;
+  value: number | null;
+  text?: string | null;
+  error: ErrorMessage | null;
+}
+
 export interface RegisterValue {
   address: number;
   value: number | null;
@@ -92,6 +114,7 @@ export interface RegisterValue {
 }
 
 export interface Sample {
+  id?: string;
   address: number;
   role: string;
   name: string;

@@ -9,11 +9,38 @@ import { readEditorDraft, type EditorDraft } from "./library";
 import { WindowChrome } from "./WindowChrome";
 import { BackButton } from "./BackButton";
 import { APP_REPO, OFFICIAL_CATALOG, SERVO_SDK_REPO, checkAppUpdate, deletePackages, diffCatalog, downloadSubscription, exportLocalPackage, importLocalPackage, listSubscription, loadLibrary, readPackage, releasePage, restartApp, saveLocal, saveOfficial, savePackage, saveUsers, withLocalCovers, type DownloadProgress, type UpdateChange, type UpdateSource, type UserSubscription } from "./library";
-import type { CatalogEntry, ExtensionInfo, RegisterValue, Sample } from "./types";
+import type { CatalogEntry, ExtensionInfo, ParameterRow, RegisterValue, Sample } from "./types";
 
 type Page = "shelf" | "subscribe";
 type HistoryPoint = { time: number; value: number };
-type TelemetryHistory = Record<number, HistoryPoint[]>;
+type TelemetryHistory = Record<string, HistoryPoint[]>;
+type SeriesItem = { key: string; id?: string; name: string; unit: string; role: string; chart: boolean; chartDefault?: boolean; gauge?: { min: number; max: number } | null };
+
+function liveItems(info: ExtensionInfo): SeriesItem[] {
+  const fromRows = (info.rows || []).filter((item) => item.chart || item.gauge);
+  if (fromRows.length) {
+    return fromRows.map((item) => ({
+      key: item.id,
+      id: item.id,
+      name: item.name,
+      unit: item.unit || "",
+      role: item.role || "",
+      chart: !!item.chart,
+      chartDefault: item.chartDefault,
+      gauge: item.gauge,
+    }));
+  }
+  return info.registers.filter((item) => item.chart || item.gauge).map((item) => ({
+    key: String(item.address),
+    id: item.id,
+    name: item.name,
+    unit: item.unit || "",
+    role: item.role || "",
+    chart: !!item.chart,
+    chartDefault: item.chartDefault,
+    gauge: item.gauge,
+  }));
+}
 type WriteStatus = { tone: "pending" | "ok" | "bad"; text: unknown };
 
 function GithubMark() {
@@ -287,7 +314,7 @@ export function App() {
     void (async () => {
       const saved = await loadLibrary();
       applyLibrary(saved.official, saved.users, saved.covers, saved.local);
-      if (!hostedByOfficial(saved.official)) {
+      if (import.meta.env.VITE_OFFICIAL_CATALOG || !hostedByOfficial(saved.official)) {
         await run(async () => {
           try {
             await pullSubscription(OFFICIAL_CATALOG, "official");
@@ -548,20 +575,25 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
   const [newId, setNewId] = useState(1);
   const [nextBaud, setNextBaud] = useState(info.defaultBaud);
   const [rows, setRows] = useState<RegisterValue[]>([]);
+  const [viewRows, setViewRows] = useState<ParameterRow[]>([]);
   const [drafts, setDrafts] = useState<Record<number, string>>({});
+  const [viewDrafts, setViewDrafts] = useState<Record<string, string>>({});
   const [paramQuery, setParamQuery] = useState("");
   const [onlyWritable, setOnlyWritable] = useState(false);
   const [writeStatus, setWriteStatus] = useState<Record<number, WriteStatus>>({});
+  const [viewWriteStatus, setViewWriteStatus] = useState<Record<string, WriteStatus>>({});
+  const usesRows = (info.rows?.length ?? 0) > 0;
   const [paramReadError, setParamReadError] = useState<unknown>(null);
   const [history, setHistory] = useState<TelemetryHistory>({});
   const [pausedHistory, setPausedHistory] = useState<TelemetryHistory | null>(null);
-  const [visibleCharts, setVisibleCharts] = useState<Record<number, boolean>>(() => Object.fromEntries(
-    info.registers.filter((item) => item.chart).map((item) => [item.address, item.chartDefault !== false]),
+  const [visibleCharts, setVisibleCharts] = useState<Record<string, boolean>>(() => Object.fromEntries(
+    liveItems(info).filter((item) => item.chart).map((item) => [item.key, item.chartDefault !== false]),
   ));
   const scanFlag = useRef(0);
   const connectionRequest = useRef(false);
   const feedbackVersion = useRef(0);
   const pendingWrites = useRef(new Set<number>());
+  const pendingViewWrites = useRef(new Set<string>());
   const moveToken = useRef(0);
   const movePending = useRef<number | null>(null);
   const moveFlight = useRef(false);
@@ -574,11 +606,15 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
   function clearFeedback() {
     feedbackVersion.current += 1;
     pendingWrites.current.clear();
+    pendingViewWrites.current.clear();
     setHistory({});
     setPausedHistory(null);
     setRows([]);
+    setViewRows([]);
     setDrafts({});
+    setViewDrafts({});
     setWriteStatus({});
+    setViewWriteStatus({});
     setParamReadError("");
   }
 
@@ -692,9 +728,11 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
     const pull = () => {
       if (reading) return;
       reading = true;
-      void api.readAll(selected).then((values) => {
+      const request = usesRows ? api.readParameters(selected) : api.readAll(selected);
+      void request.then((values) => {
         if (stop) return;
-        setRows(values);
+        if (usesRows) setViewRows(values as ParameterRow[]);
+        else setRows(values as RegisterValue[]);
         setParamReadError("");
       }).catch((error) => { if (!stop) setParamReadError(error); })
         .finally(() => { reading = false; });
@@ -706,7 +744,7 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
       window.clearInterval(timer);
       if (info.operations.lockEprom) void act("lockEprom");
     };
-  }, [connected, broadcast, tab, selected]);
+  }, [connected, broadcast, tab, selected, usesRows]);
 
   async function act(action: string, extra?: { baud?: number; newId?: number; position?: number }) {
     if (!connected || connectionRequest.current) {
@@ -768,11 +806,12 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
     if (scanFlag.current === token) setScanning(false);
   }
 
-  const charts = info.registers.filter((item) => item.chart);
+  const live = liveItems(info);
+  const charts = live.filter((item) => item.chart);
   const chartHistory = pausedHistory || history;
-  const shownCharts = charts.filter((item) => visibleCharts[item.address] !== false);
-  const hasChartData = shownCharts.some((item) => chartHistory[item.address]?.length);
-  const reads = info.registers.filter((item) => item.chart || item.gauge);
+  const shownCharts = charts.filter((item) => visibleCharts[item.key] !== false);
+  const hasChartData = shownCharts.some((item) => chartHistory[item.key]?.length);
+  const reads = live;
   const latest = lastValues(history);
   const moveFields = info.operations.move?.fields.map((field) => field.field) || [];
 
@@ -784,6 +823,14 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
         || `0x${register.address.toString(16)}`.includes(query)))
       .map((register) => ({ register, value: byAddress.get(register.address) }));
   }, [info.registers, rows, paramQuery, onlyWritable, locale]);
+
+  const viewParamRows = useMemo(() => {
+    const byId = new Map(viewRows.map((row) => [row.id, row]));
+    const query = paramQuery.trim().toLowerCase();
+    return (info.rows || []).filter((row) => (!onlyWritable || row.access === "rw")
+      && (!query || row.name.toLowerCase().includes(query) || lexicon({ id: row.id }, row.name).toLowerCase().includes(query) || row.id.toLowerCase().includes(query)))
+      .map((row) => ({ row, value: byId.get(row.id) }));
+  }, [info.rows, viewRows, paramQuery, onlyWritable, locale]);
 
   const buttons = commandButtons(info);
   const moveButton = buttons.find((item) => item.id === "move");
@@ -821,7 +868,40 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
     } catch (error) {
       if (version === feedbackVersion.current) setWriteStatus((prev) => ({ ...prev, [address]: { tone: "bad", text: error } }));
     } finally {
-      if (version === feedbackVersion.current) pendingWrites.current.delete(address);
+      if (version === feedbackVersion.current)       pendingWrites.current.delete(address);
+    }
+  }
+
+  async function writeView(rowId: string) {
+    if (!canWrite || connectionRequest.current || selected === null) {
+      onMessage(t("app.connectPortChooseServoThenWrite"));
+      return;
+    }
+    const text = viewDrafts[rowId] ?? "";
+    const number = Number(text);
+    if (pendingViewWrites.current.has(rowId)) return;
+    if (text.trim() === "" || !Number.isFinite(number)) {
+      setViewWriteStatus((prev) => ({ ...prev, [rowId]: { tone: "bad", text: { code: "app.enterValidNumber", params: {} } } }));
+      return;
+    }
+    const version = feedbackVersion.current;
+    pendingViewWrites.current.add(rowId);
+    setViewWriteStatus((prev) => ({ ...prev, [rowId]: { tone: "pending", text: { code: "app.writing", params: {} } } }));
+    try {
+      await api.writeParameter(selected, rowId, number);
+      if (version !== feedbackVersion.current) return;
+      setViewWriteStatus((prev) => ({ ...prev, [rowId]: { tone: "ok", text: { code: "app.written", params: {} } } }));
+      setViewDrafts((prev) => {
+        if (prev[rowId] !== text) return prev;
+        const next = { ...prev };
+        delete next[rowId];
+        return next;
+      });
+    } catch (error) {
+      if (version !== feedbackVersion.current) return;
+      setViewWriteStatus((prev) => ({ ...prev, [rowId]: { tone: "bad", text: error } }));
+    } finally {
+      if (version === feedbackVersion.current) pendingViewWrites.current.delete(rowId);
     }
   }
 
@@ -888,14 +968,14 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                   </div>
                   <div className="chart-legend" role="group" aria-label={t("app.chartSeries")}>
                     {charts.map((item, index) => {
-                      const series = chartHistory[item.address] || [];
-                      const on = visibleCharts[item.address] !== false;
+                      const series = chartHistory[item.key] || [];
+                      const on = visibleCharts[item.key] !== false;
                       return (
-                        <button type="button" key={item.address} aria-label={registerLabel(item)} aria-pressed={on} aria-describedby={`chart-value-${item.address}`}
+                        <button type="button" key={item.key} aria-label={registerLabel(item)} aria-pressed={on} aria-describedby={`chart-value-${item.key}`}
                           className={on ? "chart-channel on" : "chart-channel"} style={chartColor(index)}
-                          onClick={() => setVisibleCharts((current) => ({ ...current, [item.address]: !on }))}>
+                          onClick={() => setVisibleCharts((current) => ({ ...current, [item.key]: !on }))}>
                           <i aria-hidden="true" /><span>{metricLabel(item)}</span>
-                          <span id={`chart-value-${item.address}`} className="channel-value">{series.length ? formatNumber(series[series.length - 1].value) : "—"}{item.unit ? ` ${item.unit}` : ""}</span>
+                          <span id={`chart-value-${item.key}`} className="channel-value">{series.length ? formatNumber(series[series.length - 1].value) : "—"}{item.unit ? ` ${item.unit}` : ""}</span>
                         </button>
                       );
                     })}
@@ -970,9 +1050,9 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                     <div className="inspector-head"><h2 id="feedback-title">{t("app.liveFeedback")}</h2><span>{canWrite ? t("app.live") : t("app.waitingForDevice")}</span></div>
                     <dl className="metrics">
                       {reads.map((item) => (
-                        <div className="metric" key={item.address} data-role={item.role}>
+                        <div className="metric" key={item.key} data-role={item.role}>
                           <dt>{metricLabel(item)}</dt>
-                          <dd><span className="metric-value">{latest[item.address] === undefined ? "—" : formatNumber(latest[item.address])}</span>{item.unit && <span className="metric-unit">{item.unit}</span>}</dd>
+                          <dd><span className="metric-value">{latest[item.key] === undefined ? "—" : formatNumber(latest[item.key])}</span>{item.unit && <span className="metric-unit">{item.unit}</span>}</dd>
                         </div>
                       ))}
                     </dl>
@@ -1014,10 +1094,53 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                 <input type="search" aria-label={t("app.searchParameterNameOrAddress")} placeholder={t("app.searchParameterNameOrAddress")} value={paramQuery} onChange={(event) => setParamQuery(event.target.value)} />
                 <label className="param-filter"><input type="checkbox" checked={onlyWritable} onChange={(event) => setOnlyWritable(event.target.checked)} />{t("app.writableOnly")}</label>
                 {(paramQuery || onlyWritable) && <button type="button" className="text" onClick={() => { setParamQuery(""); setOnlyWritable(false); }}>{t("app.clearFilter")}</button>}
-                <span className="param-count" role="status">{t("app.parameterCount", { shown: paramRows.length, total: info.registers.length })}</span>
+                <span className="param-count" role="status">{t("app.parameterCount", { shown: usesRows ? viewParamRows.length : paramRows.length, total: usesRows ? (info.rows || []).length : info.registers.length })}</span>
               </div>
               {paramReadError != null && paramReadError !== "" && <p className="param-read-error" role="status">{t("app.couldNotReadParameters", { detail: errorText(paramReadError) })} {t("app.itRetriesAfterConnectionReturns")}</p>}
               <div className="param-scroll">
+              {usesRows ? (
+              <table className="param-table">
+                <thead>
+                  <tr><th scope="col">{t("common.name")}</th><th scope="col">{t("common.access")}</th><th scope="col">{t("app.currentValue")}</th><th scope="col">{t("app.targetAction")}</th></tr>
+                </thead>
+                <tbody>
+                  {viewParamRows.map(({ row, value }) => {
+                    const shown = value?.text ? value.text : value?.value === null || value?.value === undefined ? "" : formatNumber(value.value);
+                    const writable = row.access === "rw";
+                    const text = viewDrafts[row.id] ?? "";
+                    const edited = text !== "";
+                    const invalid = edited && (text.trim() === "" || !Number.isFinite(Number(text)));
+                    const status = viewWriteStatus[row.id];
+                    const writing = status?.tone === "pending";
+                    const feedback = (status?.text ? errorText(status.text) : "") || (invalid ? t("app.enterValidNumber") : edited ? t("app.readyToWrite") : "");
+                    const label = lexicon(row, row.name);
+                    return (
+                      <tr key={row.id} className={edited ? "param-row edited" : "param-row"}>
+                        <td>{label}</td>
+                        <td>{writable ? t("common.readWrite") : t("common.readOnly")}</td>
+                        <td className={value?.error ? "value read-error" : "value"}>{value?.error ? t("app.readFailed") : shown === "" ? "--" : <>{shown}{row.unit && <small> {row.unit}</small>}</>}</td>
+                        <td className="write">
+                          {writable ? (
+                            <div className="write-cell">
+                              <div className="write-pair">
+                                <input aria-label={t("app.writeNamed", { name: label })} inputMode="decimal" placeholder={shown || t("app.targetValue")} disabled={writing}
+                                  aria-invalid={invalid} value={text} onChange={(event) => {
+                                    setViewDrafts((prev) => ({ ...prev, [row.id]: event.target.value }));
+                                    setViewWriteStatus((prev) => { const next = { ...prev }; delete next[row.id]; return next; });
+                                  }} />
+                                <button type="button" className="secondary" disabled={!canWrite || writing || text.trim() === "" || invalid} onClick={() => void writeView(row.id)}>{writing ? t("app.writing") : t("app.write")}</button>
+                              </div>
+                              {feedback && <span className={`write-status ${status?.tone || (invalid ? "bad" : "draft")}`} role="status">{feedback}</span>}
+                            </div>
+                          ) : <span aria-label={t("app.readOnlyParameter")}>—</span>}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {viewParamRows.length === 0 && <tr><td colSpan={4} className="param-empty">{t("app.noMatchingParametersChangeSearchOr")}</td></tr>}
+                </tbody>
+              </table>
+              ) : (
               <table className="param-table">
                 <thead>
                   <tr><th scope="col">{t("common.address")}</th><th scope="col">{t("common.name")}</th><th scope="col">{t("app.area")}</th><th scope="col">{t("common.access")}</th><th scope="col">{t("common.length")}</th><th scope="col">{t("app.currentValue")}</th><th scope="col">{t("app.targetAction")}</th></tr>
@@ -1062,6 +1185,7 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                   {paramRows.length === 0 && <tr><td colSpan={7} className="param-empty">{t("app.noMatchingParametersChangeSearchOr")}</td></tr>}
                 </tbody>
               </table>
+              )}
               </div>
             </div>
           )}
@@ -1149,21 +1273,26 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
   }
 }
 
+function sampleKey(sample: Sample) {
+  return sample.id || String(sample.address);
+}
+
 function appendHistory(prev: TelemetryHistory, samples: Sample[]) {
   const next = { ...prev };
   const time = Date.now();
   for (const sample of samples) {
     if (!Number.isFinite(sample.value)) continue;
-    const series = [...(next[sample.address] || []), { time, value: sample.value }].slice(-180);
-    next[sample.address] = series;
+    const key = sampleKey(sample);
+    const series = [...(next[key] || []), { time, value: sample.value }].slice(-180);
+    next[key] = series;
   }
   return next;
 }
 
 function lastValues(history: TelemetryHistory) {
-  const values: Record<number, number> = {};
-  for (const [address, series] of Object.entries(history)) {
-    if (series.length) values[Number(address)] = series[series.length - 1].value;
+  const values: Record<string, number> = {};
+  for (const [key, series] of Object.entries(history)) {
+    if (series.length) values[key] = series[series.length - 1].value;
   }
   return values;
 }
@@ -1185,16 +1314,16 @@ function formatNumber(value: number) {
   return Number.isInteger(value) ? String(value) : value.toFixed(3).replace(/0+$/, "").replace(/\.$/, "");
 }
 
-function registerSource(register: ExtensionInfo["registers"][number]) {
+function registerSource(register: { name: string; unit?: string }) {
   return register.unit ? register.name.replace(/\s*[（(][^()（）]*[)）]\s*$/, "") : register.name;
 }
 
-function registerLabel(register: ExtensionInfo["registers"][number]) {
+function registerLabel(register: SeriesItem) {
   const name = lexicon(register, registerSource(register));
   return register.unit ? `${name} (${register.unit})` : name;
 }
 
-function metricLabel(register: ExtensionInfo["registers"][number]) {
+function metricLabel(register: SeriesItem) {
   return lexicon(register, registerSource(register));
 }
 
@@ -1221,9 +1350,9 @@ function explain(error: unknown) {
   return errorText(error);
 }
 
-function Chart({ history, registers, visible }: { history: TelemetryHistory; registers: ExtensionInfo["registers"]; visible: Record<number, boolean> }) {
-  const channels = registers.map((register, index) => ({ register, index, series: history[register.address] || [] }))
-    .filter(({ register }) => visible[register.address] !== false);
+function Chart({ history, registers, visible }: { history: TelemetryHistory; registers: SeriesItem[]; visible: Record<string, boolean> }) {
+  const channels = registers.map((register, index) => ({ register, index, series: history[register.key] || [] }))
+    .filter(({ register }) => visible[register.key] !== false);
   if (channels.length === 0) return <div className="plot plot-empty" role="status">{t("app.selectAtLeastOneChannel")}</div>;
   const points = channels.flatMap(({ series }) => series);
   if (points.length === 0) return <div className="plot plot-empty" role="status">{t("app.noDataYetForSelectedChannels")}</div>;
@@ -1253,9 +1382,9 @@ function Chart({ history, registers, visible }: { history: TelemetryHistory; reg
         {channels.filter(({ series }) => series.length > 0).map(({ register, series, index }) => {
           const coordinates = series.map(coordinate);
           return (
-            <g key={register.address} style={chartColor(index)}>
+            <g key={register.key} style={chartColor(index)}>
               <title>{registerLabel(register)}</title>
-              <polyline className="chart-line" data-address={register.address} points={coordinates.map((point) => `${point.x},${point.y}`).join(" ")} fill="none" vectorEffect="non-scaling-stroke" />
+              <polyline className="chart-line" data-address={register.key} points={coordinates.map((point) => `${point.x},${point.y}`).join(" ")} fill="none" vectorEffect="non-scaling-stroke" />
               {series.length === 1 && <circle className="chart-point" cx={coordinates[0].x} cy={coordinates[0].y} r="2" />}
             </g>
           );

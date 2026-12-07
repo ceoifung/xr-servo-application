@@ -216,11 +216,13 @@ mod tests {
 
     #[test]
     fn sample_extension_declares_current() {
-        let source = include_str!("../../extensions/xr-3230/extension.js");
+        let source = include_str!("../../servo_sdk/extensions/xr-3230/extension.js");
         let info = load_info(source).unwrap();
         assert_eq!(info.id, "xr-3230");
+        assert_eq!(info.api_version, 2);
+        assert!(info.registers.is_empty());
         assert!(info
-            .registers
+            .rows
             .iter()
             .any(|item| item.role == "current" && item.chart));
         assert!(info.operations.move_to.is_some());
@@ -230,16 +232,24 @@ mod tests {
     #[test]
     fn every_shipped_extension_loads() {
         for source in [
-            include_str!("../../extensions/xr-3230/extension.js"),
-            include_str!("../../extensions/xr-d029/extension.js"),
-            include_str!("../../extensions/xr-s270/extension.js"),
-            include_str!("../../extensions/xr-sy15a/extension.js"),
-            include_str!("../../extensions/xr-gdc/extension.js"),
-            include_str!("../../extensions/xr-s270e/extension.js"),
-            include_str!("../../extensions/xr-s270gab/extension.js"),
+            include_str!("../../servo_sdk/extensions/xr-3230/extension.js"),
+            include_str!("../../servo_sdk/extensions/xr-d029/extension.js"),
+            include_str!("../../servo_sdk/extensions/xr-s270/extension.js"),
+            include_str!("../../servo_sdk/extensions/xr-sy15a/extension.js"),
+            include_str!("../../servo_sdk/extensions/xr-gdc/extension.js"),
+            include_str!("../../servo_sdk/extensions/xr-s270e/extension.js"),
+            include_str!("../../servo_sdk/extensions/xr-s270gab/extension.js"),
+            include_str!("../../servo_sdk/extensions/xr-gdcm/extension.js"),
         ] {
             let info = load_info(source).unwrap();
-            assert!(!info.registers.is_empty(), "{}", info.id);
+            assert_eq!(info.api_version, 2, "{}", info.id);
+            assert!(info.registers.is_empty(), "{}", info.id);
+            assert!(!info.rows.is_empty(), "{}", info.id);
+            assert!(
+                info.rows.iter().any(|row| row.chart || row.gauge.is_some()),
+                "{}",
+                info.id
+            );
             assert!(info.operations.move_to.is_some(), "{}", info.id);
         }
     }

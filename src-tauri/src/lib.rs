@@ -115,6 +115,32 @@ async fn write_register(
 }
 
 #[tauri::command]
+async fn read_parameters(
+    state: State<'_, AppState>,
+    id: u32,
+) -> Result<Vec<crate::model::ParameterRow>, Fault> {
+    let mut session = state
+        .session
+        .lock()
+        .map_err(|err| Fault::diagnostic("errors.openFailed", err))?;
+    script_bus::read_parameters(&mut session, id)
+}
+
+#[tauri::command]
+async fn write_parameter(
+    state: State<'_, AppState>,
+    id: u32,
+    row: String,
+    value: serde_json::Value,
+) -> Result<(), Fault> {
+    let mut session = state
+        .session
+        .lock()
+        .map_err(|err| Fault::diagnostic("errors.openFailed", err))?;
+    script_bus::write_parameter(&mut session, id, &row, value)
+}
+
+#[tauri::command]
 async fn read_all(state: State<'_, AppState>, id: u32) -> Result<Vec<RegisterValue>, Fault> {
     let mut session = state
         .session
@@ -238,6 +264,8 @@ pub fn run() {
             ping,
             read_register,
             write_register,
+            read_parameters,
+            write_parameter,
             read_all,
             poll,
             run_action,

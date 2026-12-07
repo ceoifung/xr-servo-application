@@ -106,11 +106,17 @@ mod tests {
     #[test]
     fn extension_translation_metadata_survives_ipc_round_trip() {
         let info =
-            crate::extension::load_info(include_str!("../../extensions/xr-3230/extension.js"))
+            crate::extension::load_info(include_str!("../../servo_sdk/extensions/xr-3230/extension.js"))
                 .unwrap();
         let mut value = serde_json::to_value(info).unwrap();
-        value["registers"][0]["id"] = json!("firmwareMajor");
-        value["registers"][0]["key"] = json!("reg.firmwareMajor");
+        value["registers"] = json!([{
+            "id": "firmwareMajor",
+            "key": "reg.firmwareMajor",
+            "address": 0,
+            "name": "固件主版本号",
+            "access": "r",
+            "size": 1
+        }]);
         value["buttons"] = json!([{"id":"move","group":"motion","label":"Move","key":"btn.move"}]);
         value["resources"] = json!([{"name":"Manual","url":"manual.pdf","key":"res.manual"}]);
         value["extraActions"] = json!([{"id":"test","label":"Test","key":"btn.test"}]);

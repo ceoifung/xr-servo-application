@@ -96,6 +96,9 @@ export const api = {
   setPortBaud: (baud: number) => inApp<void>("set_port_baud", { baud }),
   ping: (id: number) => inApp<boolean>("ping", { id }),
   readAll: (id: number) => inApp<RegisterValue[]>("read_all", { id }),
+  readParameters: (id: number) => inApp<import("./types").ParameterRow[]>("read_parameters", { id }),
+  writeParameter: (id: number, row: string, value: number | string) =>
+    inApp<void>("write_parameter", { id, row, value }),
   writeRegister: (id: number, address: number, value: number) =>
     inApp<void>("write_register", { id, address, value }),
   poll: (id: number) => inApp<Sample[]>("poll", { id }),

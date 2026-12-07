@@ -2,7 +2,7 @@
 //
 // 软件离线时用这份内置副本，联网后再拉线上 locales/<locale>.json 覆盖。
 // 用法：
-//   node scripts/sync-sdk-locales.mjs                从 ../../servo_sdk 同步
+//   node scripts/sync-sdk-locales.mjs                从子模块 servo_sdk 同步
 //   node scripts/sync-sdk-locales.mjs <sdk 目录>      指定别的路径
 import { copyFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const app = path.resolve(here, "..");
-const sdk = path.resolve(process.argv[2] || path.join(app, "..", "..", "servo_sdk"));
+const sdk = path.resolve(process.argv[2] || path.join(app, "servo_sdk"));
 const source = path.join(sdk, "extensions", "locales");
 const target = path.join(app, "src", "locales", "sdk");
 const config = await readFile(path.join(app, "src/i18n/config.ts"), "utf8");

@@ -6,7 +6,7 @@
 node scripts/release.mjs patch     # 0.2.3 → 0.2.4
 ```
 
-标签推上去后 GitHub Actions 自动跑四个平台的构建，约 11 分钟出包，同时把更新清单发到 `updater` 标签。更新机制的原理见 [updater-setup.md](updater-setup.md)。
+标签推上去后 GitHub Actions 自动跑四个平台的构建，约 11 分钟出包，同时把更新清单发到 `updater` 标签。带连字符的预览版不上传这份清单。型号协议页不在这里发布，由 servo_sdk 推到 main 后自己的 GitHub Pages 发布。更新机制的原理见 [updater-setup.md](updater-setup.md)。
 
 ## 为什么是三个文件
 

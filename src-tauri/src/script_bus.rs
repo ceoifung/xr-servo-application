@@ -316,27 +316,153 @@ pub fn read_all(s: &mut Session, id: u32) -> Result<Vec<RegisterValue>, Fault> {
         })
         .collect())
 }
+pub fn parameter_rows(catalog: &[ViewRow], value: &Value) -> Result<Vec<ParameterRow>, Fault> {
+    let returned = value.get("rows").and_then(Value::as_array).ok_or_else(|| {
+        Fault::diagnostic(
+            "errors.extensionInvalid",
+            "readParameters 要返回 { rows: [...] }",
+        )
+    })?;
+    let mut by_id = std::collections::HashMap::new();
+    for item in returned {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            return Err(Fault::diagnostic(
+                "errors.extensionInvalid",
+                "参数行缺少 id",
+            ));
+        };
+        by_id.insert(id.to_string(), item);
+    }
+    if catalog.is_empty() {
+        return Ok(returned
+            .iter()
+            .filter_map(|item| item.get("id").and_then(Value::as_str).map(|id| {
+                fill_row(
+                    &ViewRow {
+                        id: id.to_string(),
+                        name: item
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or(id)
+                            .to_string(),
+                        access: item
+                            .get("access")
+                            .and_then(Value::as_str)
+                            .unwrap_or("r")
+                            .to_string(),
+                        unit: String::new(),
+                        role: String::new(),
+                        chart: false,
+                        chart_default: true,
+                        gauge: None,
+                    },
+                    Some(item),
+                )
+            }))
+            .collect());
+    }
+    Ok(catalog
+        .iter()
+        .map(|row| fill_row(row, by_id.get(&row.id).copied()))
+        .collect())
+}
+
+fn fill_row(row: &ViewRow, item: Option<&Value>) -> ParameterRow {
+    let mut out = ParameterRow {
+        id: row.id.clone(),
+        name: row.name.clone(),
+        access: if row.access.is_empty() {
+            "r".into()
+        } else {
+            row.access.clone()
+        },
+        unit: row.unit.clone(),
+        value: None,
+        text: None,
+        error: None,
+    };
+    let Some(item) = item else {
+        return out;
+    };
+    if let Some(name) = item.get("name").and_then(Value::as_str) {
+        if !name.is_empty() {
+            out.name = name.to_string();
+        }
+    }
+    if let Some(number) = item.get("value").and_then(Value::as_f64) {
+        if number.is_finite() {
+            out.value = Some(number);
+        }
+    }
+    if let Some(text) = item.get("text").and_then(Value::as_str) {
+        out.text = Some(text.to_string());
+    }
+    if let Some(unit) = item.get("unit").and_then(Value::as_str) {
+        if !unit.is_empty() {
+            out.unit = unit.to_string();
+        }
+    }
+    out
+}
+
+pub fn read_parameters(s: &mut Session, id: u32) -> Result<Vec<ParameterRow>, Fault> {
+    if !is_new(s)? {
+        return Err("errors.unsupportedOperation".into());
+    }
+    let catalog = s.loaded.as_ref().unwrap().info.rows.clone();
+    let value = execute(s, "readParameters", json!({ "id": id }))?;
+    parameter_rows(&catalog, &value)
+}
+
+pub fn write_parameter(s: &mut Session, id: u32, row: &str, value: Value) -> Result<(), Fault> {
+    if !is_new(s)? {
+        return Err("errors.unsupportedOperation".into());
+    }
+    execute(
+        s,
+        "writeParameter",
+        json!({ "id": id, "row": row, "value": value }),
+    )
+    .map(|_| ())
+}
+
+pub fn samples_from(catalog: &[ViewRow], value: &Value) -> Result<Vec<Sample>, Fault> {
+    let returned = value.get("samples").and_then(Value::as_array).ok_or_else(|| {
+        Fault::diagnostic("errors.extensionInvalid", "poll 要返回 { samples: [...] }")
+    })?;
+    let mut out = Vec::new();
+    for item in returned {
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let Some(number) = item.get("value").and_then(Value::as_f64).filter(|n| n.is_finite()) else {
+            continue;
+        };
+        let row = catalog.iter().find(|row| row.id == id);
+        out.push(Sample {
+            id: id.clone(),
+            address: 0,
+            role: row.map(|row| row.role.clone()).unwrap_or_default(),
+            name: row
+                .map(|row| row.name.clone())
+                .filter(|name| !name.is_empty())
+                .unwrap_or(id),
+            value: number,
+            unit: row.map(|row| row.unit.clone()).unwrap_or_default(),
+        });
+    }
+    Ok(out)
+}
+
 pub fn poll(s: &mut Session, id: u32) -> Result<Vec<Sample>, Fault> {
     if !is_new(s)? {
         return bus::poll(s, narrow(id)?);
     }
-    let regs: Vec<RegisterDef> =
-        crate::protocol::telemetry_registers(&s.loaded.as_ref().unwrap().info)
-            .into_iter()
-            .cloned()
-            .collect();
-    Ok(regs
-        .into_iter()
-        .filter_map(|r| {
-            read_register(s, id, r.address).ok().map(|value| Sample {
-                address: r.address,
-                name: r.name,
-                role: r.role,
-                unit: r.unit,
-                value,
-            })
-        })
-        .collect())
+    let catalog = s.loaded.as_ref().unwrap().info.rows.clone();
+    let value = execute(s, "poll", json!({ "id": id }))?;
+    samples_from(&catalog, &value)
 }
 pub fn run_action(
     s: &mut Session,
@@ -562,6 +688,45 @@ mod tests {
         assert!(extension::load_info("while(true){}").is_err());
     }
     #[test]
+    fn parameter_rows_keep_catalog_order_and_text() {
+        let catalog = vec![
+            ViewRow {
+                id: "centerOffset".into(),
+                name: "中位偏移".into(),
+                access: "rw".into(),
+                unit: "°".into(),
+                role: String::new(),
+                chart: false,
+                chart_default: true,
+                gauge: None,
+            },
+            ViewRow {
+                id: "product".into(),
+                name: "产品信息".into(),
+                access: "r".into(),
+                unit: String::new(),
+                role: String::new(),
+                chart: false,
+                chart_default: true,
+                gauge: None,
+            },
+        ];
+        let rows = parameter_rows(
+            &catalog,
+            &json!({"rows":[
+                {"id":"product","text":"CG090A"},
+                {"id":"centerOffset","value":-97.6}
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(rows[0].id, "centerOffset");
+        assert_eq!(rows[0].value, Some(-97.6));
+        assert_eq!(rows[0].unit, "°");
+        assert_eq!(rows[1].text.as_deref(), Some("CG090A"));
+        assert!(parameter_rows(&catalog, &json!({})).is_err());
+    }
+
+    #[test]
     fn unsupported_versions_are_not_routed_to_legacy() {
         let source = SOURCE.replace("\"apiVersion\":2", "\"apiVersion\":99");
         // Generated metadata is constructed by the shared runtime.
@@ -700,5 +865,32 @@ mod tests {
         write_register(&mut s, 1, 0, 12.0).unwrap();
         assert!(run_action(&mut s, 1, 2, "move".into(), 100.0, 0.0, 0.0, 115200).is_ok());
         assert!(validate_plan(&[json!({"kind":"delay","ms":u64::MAX})]).is_err());
+    }
+
+    #[test]
+    fn read_parameters_uses_extension_plan_and_keeps_row_order() {
+        let source = r#"
+globalThis.Extension = class Extension {
+  getInfo() {
+    return { apiVersion: 2, id: "row-demo", name: "Row", description: "d", version: "1", baudrates: [115200], defaultBaud: 115200, broadcastId: 9, protocol: { family: "script" }, motion: { min: 0, max: 10, center: 0 }, registers: [], rows: [
+      { id: "centerOffset", name: "中位偏移", access: "rw", unit: "°" },
+      { id: "product", name: "产品信息", access: "r", unit: "" }
+    ] };
+  }
+  plan() { return [{ kind: "request", request: { operation: "readParameters", args: { final: true } } }]; }
+  encode(request) { return { tx: [1], expectResponse: true, timeoutMs: 50, context: { final: !!(request.args && request.args.final) } }; }
+  decode(input) { return { status: "frame", consumed: input.buffer.length, value: { rows: [{ id: "product", text: "CG090A" }, { id: "centerOffset", value: -97.6 }] } }; }
+};
+"#;
+        let mut session = Session::new();
+        bus::install_extension(&mut session, source, "local://rows").unwrap();
+        session.port = Some(Box::new(Port(Wire {
+            chunks: VecDeque::from([vec![7]]),
+            sent: vec![],
+        })));
+        let rows = read_parameters(&mut session, 1).unwrap();
+        assert_eq!(rows[0].id, "centerOffset");
+        assert_eq!(rows[0].value, Some(-97.6));
+        assert_eq!(rows[1].text.as_deref(), Some("CG090A"));
     }
 }

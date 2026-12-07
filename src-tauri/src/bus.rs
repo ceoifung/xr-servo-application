@@ -345,6 +345,7 @@ pub fn poll(session: &mut Session, id: u8) -> Result<Vec<Sample>, Fault> {
     for (address, role, name, unit) in specs {
         if let Ok(value) = read_register(session, id, address as u16) {
             samples.push(Sample {
+                id: String::new(),
                 address,
                 role,
                 name,

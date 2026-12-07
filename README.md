@@ -69,7 +69,7 @@ npm run i18n:sync-sdk -- D:/XiaoRPro/servo_sdk
 
 ## 舵机驱动与新型号
 
-**正式驱动源是 [servo_sdk](https://github.com/ceoifung/servo_sdk)**，本机目录为 `D:/XiaoRPro/servo_sdk`。本仓库的 `extensions/` 是本地开发示例，不是软件正式更新源。
+**正式驱动源是 [servo_sdk](https://github.com/ceoifung/servo_sdk)**，以子模块放在 `servo_sdk/`。软件加载的是其中的 `extensions/`，不是本仓库另存的一份。
 
 官方订阅地址：
 
@@ -79,7 +79,7 @@ https://ceoifung.github.io/servo_sdk/extensions/catalog.json
 
 维护驱动时：
 
-1. 在 SDK 仓库中修改型号目录下的 `extension.js`；发布驱动更新时递增扩展版本号。
+1. 在子模块 `servo_sdk` 里修改型号目录下的 `spec.js`，再运行 `node extensions/build-catalog.mjs` 生成 `extension.js`。发布驱动更新时递增扩展版本号。
 2. 为寄存器保留稳定 `id`，为按钮和资料保留稳定 `key`，并在 `extensions/i18n/` 中维护五种语言的词表。
 3. 在 SDK 仓库根目录执行 `node extensions/build-catalog.mjs`，校验并生成目录及词表，不手改生成文件。
 4. 提交到 SDK 的 `main` 分支，由 GitHub Pages 工作流生成并发布官方订阅。
@@ -93,7 +93,7 @@ https://ceoifung.github.io/servo_sdk/extensions/catalog.json
 node scripts/release.mjs patch     # 更新版本号、提交、打标签并推送
 ```
 
-推送 `v*` 标签后，GitHub Actions 会构建 Windows、Linux、macOS arm64 和 macOS x64 安装包，并发布到 [Releases](https://github.com/ceoifung/xr-servo-application/releases)。
+推送 `v*` 标签后，GitHub Actions 会构建 Windows、Linux、macOS arm64 和 macOS x64 安装包，并发布到 [Releases](https://github.com/ceoifung/xr-servo-application/releases)。型号协议页由 [servo_sdk](https://github.com/ceoifung/servo_sdk) 自己的 GitHub Pages 发布。
 
 版本号同时存在于 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 及两个 lock 文件，发布脚本会同步修改并校验。手动发布的约定见 [发布说明](docs/release.md)。
 

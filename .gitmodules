@@ -1,0 +1,3 @@
+[submodule "servo_sdk"]
+	path = servo_sdk
+	url = https://github.com/ceoifung/servo_sdk.git

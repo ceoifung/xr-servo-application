@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently -k -n ext,app \"npm run serve:extensions\" \"tauri dev\"",
-    "serve:extensions": "serve extensions -l 8787 --cors --no-clipboard",
+    "dev:test": "concurrently -k -n ext,app \"npm run serve:sdk\" \"node scripts/dev-test.mjs\"",
+    "serve:extensions": "serve servo_sdk/extensions -l 8787 --cors --no-clipboard",
+    "serve:sdk": "serve servo_sdk/extensions -l 8787 --cors --no-clipboard",
     "vite:dev": "vite",
     "vite:build": "npm run i18n:check && npm run typecheck && vite build",
     "tauri": "tauri",

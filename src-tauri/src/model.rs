@@ -72,6 +72,9 @@ pub struct ExtensionInfo {
     /// 控制页按钮。`group` 为 `motion` 或 `config`，`input` 为 `id` 或 `baud`。
     #[serde(default)]
     pub buttons: Vec<UiButton>,
+    /// 界面行。有内容时参数页按这些行渲染，数值由扩展的 readParameters 填入。
+    #[serde(default)]
+    pub rows: Vec<ViewRow>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -292,6 +295,41 @@ pub struct ResourceLink {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ViewRow {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub access: String,
+    #[serde(default)]
+    pub unit: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub chart: bool,
+    #[serde(default = "yes")]
+    pub chart_default: bool,
+    #[serde(default)]
+    pub gauge: Option<GaugeSpec>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParameterRow {
+    pub id: String,
+    pub name: String,
+    pub access: String,
+    #[serde(default)]
+    pub unit: String,
+    #[serde(default)]
+    pub value: Option<f64>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub error: Option<crate::error::Fault>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RegisterValue {
     pub address: u32,
     pub value: Option<f64>,
@@ -301,6 +339,8 @@ pub struct RegisterValue {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sample {
+    #[serde(default)]
+    pub id: String,
     pub address: u32,
     pub role: String,
     pub name: String,

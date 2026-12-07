@@ -4,7 +4,8 @@ import { api } from "./api";
 import { t, AppError } from "./i18n";
 import type { Catalog, CatalogEntry, ExtensionInfo } from "./types";
 
-export const OFFICIAL_CATALOG = "https://ceoifung.github.io/servo_sdk/extensions/catalog.json";
+const PUBLISHED_CATALOG = "https://ceoifung.github.io/servo_sdk/extensions/catalog.json";
+export const OFFICIAL_CATALOG = import.meta.env.VITE_OFFICIAL_CATALOG || PUBLISHED_CATALOG;
 export const SERVO_SDK_REPO = "https://github.com/ceoifung/servo_sdk";
 export const APP_REPO = "https://github.com/ceoifung/xr-servo-application";
 
