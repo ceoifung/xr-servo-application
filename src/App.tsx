@@ -625,6 +625,8 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
 
   function selectDevice(id: number) {
     if (!broadcast && selected === id) return;
+    scanFlag.current += 1;
+    setScanning(false);
     stopLiveMove();
     setBroadcast(false);
     setSelected(id);

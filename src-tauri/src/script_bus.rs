@@ -170,12 +170,21 @@ pub fn execute(s: &mut Session, operation: &str, args: Value) -> Result<Value, F
             Some("request") => {
                 let encoded = encode(runtime(s)?, step["request"].clone())?;
                 let rt = s.loaded.as_ref().unwrap().runtime.as_ref().unwrap();
-                value = transfer(
+                match transfer(
                     rt,
                     s.port.as_mut().unwrap().as_mut(),
                     &mut s.rx_buffer,
                     &encoded,
-                )?;
+                ) {
+                    Ok(next) => value = next,
+                    Err(error) if error.is_timeout() && step["optional"].as_bool() == Some(true) => {
+                        s.rx_buffer.clear();
+                        if let Some(port) = s.port.as_mut() {
+                            let _ = port.clear(serialport::ClearBuffer::All);
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Some("delay") => {
                 let ms = step["ms"].as_u64().ok_or("errors.invalidPlan")?;
