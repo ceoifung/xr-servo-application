@@ -298,6 +298,9 @@ pub struct ResourceLink {
 pub struct ViewRow {
     pub id: String,
     pub name: String,
+    /// 读或写这条参数时使用的寄存器地址或命令号。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<u32>,
     #[serde(default)]
     pub access: String,
     #[serde(default)]

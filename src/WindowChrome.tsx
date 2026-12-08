@@ -26,11 +26,13 @@ export function WindowChrome({ onError }: { onError: (message: string) => void }
     void getCurrentWindow()[action]().catch(() => onError(t("app.windowActionDidNotFinishTry")));
   }
 
-  return <header className="window-bar" onMouseDown={(event) => {
-    if (event.button === 0) act(event.detail === 2 ? "toggleMaximize" : "startDragging");
+  return <header className="window-bar" onPointerDown={(event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    act(event.detail === 2 ? "toggleMaximize" : "startDragging");
   }}>
     <div className="window-title"><img className="app-icon" src={appIcon} alt="" /><strong>{t("app.xiaorBusServoTerminal")}</strong><span className="version">{__APP_VERSION__}</span></div>
-    <div className="window-controls" onMouseDown={(event) => event.stopPropagation()}>
+    <div className="window-controls" onPointerDown={(event) => event.stopPropagation()}>
       <button type="button" aria-label={t("app.minimizeWindow")} disabled={!desktop} onClick={() => act("minimize")}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10" /></svg></button>
       <button type="button" aria-label={maximized ? t("app.restoreWindow") : t("app.maximizeWindow")} disabled={!desktop} onClick={() => act("toggleMaximize")}><svg viewBox="0 0 16 16" aria-hidden="true">{maximized ? <path d="M5 3h8v8M3 5h8v8H3Z" /> : <path d="M3.5 3.5h9v9h-9Z" />}</svg></button>
       <button type="button" className="window-close" aria-label={t("app.closeWindow")} disabled={!desktop} onClick={() => act("close")}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" /></svg></button>

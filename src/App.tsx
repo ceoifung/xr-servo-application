@@ -597,6 +597,7 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
   const moveToken = useRef(0);
   const movePending = useRef<number | null>(null);
   const moveFlight = useRef(false);
+  const pollFlight = useRef(false);
   const targetId = broadcast ? info.broadcastId : selected;
   const canAct = connected && !connectionBusy && targetId !== null;
   const canWrite = canAct && !broadcast && selected !== null;
@@ -710,12 +711,16 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
     let stop = false;
     let polling = false;
     const timer = window.setInterval(() => {
-      if (polling) return;
+      if (polling || pollFlight.current) return;
       polling = true;
+      pollFlight.current = true;
       void api.poll(selected).then((samples) => {
         if (stop) return;
         setHistory((prev) => appendHistory(prev, samples));
-      }).catch(() => undefined).finally(() => { polling = false; });
+      }).catch(() => undefined).finally(() => {
+        polling = false;
+        pollFlight.current = false;
+      });
     }, 200);
     return () => { stop = true; window.clearInterval(timer); };
   }, [connected, broadcast, tab, selected, info.id]);
@@ -724,27 +729,34 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
     if (!connected || broadcast || tab !== "params" || selected === null) return;
     let stop = false;
     let reading = false;
-    if (info.operations.unlockEprom) {
-      void act("unlockEprom");
-    }
-    const pull = () => {
-      if (reading) return;
+    const waitForPoll = async () => {
+      while (!stop && pollFlight.current) await new Promise((resolve) => window.setTimeout(resolve, 20));
+    };
+    const pull = async () => {
+      if (reading || stop) return;
       reading = true;
-      const request = usesRows ? api.readParameters(selected) : api.readAll(selected);
-      void request.then((values) => {
+      try {
+        await waitForPoll();
+        if (stop) return;
+        const values = usesRows ? await api.readParameters(selected) : await api.readAll(selected);
         if (stop) return;
         if (usesRows) setViewRows(values as ParameterRow[]);
         else setRows(values as RegisterValue[]);
         setParamReadError("");
-      }).catch((error) => { if (!stop) setParamReadError(error); })
-        .finally(() => { reading = false; });
+      } catch (error) {
+        if (!stop) setParamReadError(error);
+      } finally {
+        reading = false;
+      }
     };
-    pull();
+    void (async () => {
+      await waitForPoll();
+      if (!stop) await pull();
+    })();
     const timer = window.setInterval(pull, 1000);
     return () => {
       stop = true;
       window.clearInterval(timer);
-      if (info.operations.lockEprom) void act("lockEprom");
     };
   }, [connected, broadcast, tab, selected, usesRows]);
 
@@ -830,7 +842,8 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
     const byId = new Map(viewRows.map((row) => [row.id, row]));
     const query = paramQuery.trim().toLowerCase();
     return (info.rows || []).filter((row) => (!onlyWritable || row.access === "rw")
-      && (!query || row.name.toLowerCase().includes(query) || lexicon({ id: row.id }, row.name).toLowerCase().includes(query) || row.id.toLowerCase().includes(query)))
+      && (!query || row.name.toLowerCase().includes(query) || lexicon({ id: row.id }, row.name).toLowerCase().includes(query) || row.id.toLowerCase().includes(query)
+        || (row.address != null && (String(row.address).includes(query) || `0x${row.address.toString(16)}`.includes(query)))))
       .map((row) => ({ row, value: byId.get(row.id) }));
   }, [info.rows, viewRows, paramQuery, onlyWritable, locale]);
 
@@ -881,7 +894,13 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
     }
     const text = viewDrafts[rowId] ?? "";
     const number = Number(text);
+    const baudRow = (info.rows || []).find((item) => item.id === rowId);
+    const listedBaud = baudRow?.id === "baud" && baudRow.unit === "bps";
     if (pendingViewWrites.current.has(rowId)) return;
+    if (listedBaud && !info.baudrates.includes(number)) {
+      setViewWriteStatus((prev) => ({ ...prev, [rowId]: { tone: "bad", text: { code: "errors.invalidBaud", params: {} } } }));
+      return;
+    }
     if (text.trim() === "" || !Number.isFinite(number)) {
       setViewWriteStatus((prev) => ({ ...prev, [rowId]: { tone: "bad", text: { code: "app.enterValidNumber", params: {} } } }));
       return;
@@ -926,8 +945,8 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
       <div className="bench-body">
         <div className="tabs seg" role="tablist">
           <button type="button" role="tab" aria-selected={tab === "control"} className={tab === "control" ? "tab on" : "tab"} onClick={() => setTab("control")}>{t("app.control")}</button>
-          <button type="button" role="tab" aria-selected={tab === "params"} className={tab === "params" ? "tab on" : "tab"} onClick={() => setTab("params")}>{t("app.parameters")}</button>
-          <button type="button" role="tab" aria-selected={tab === "docs"} className={tab === "docs" ? "tab on" : "tab"} onClick={() => setTab("docs")}>{t("app.documents")}</button>
+          <button type="button" role="tab" aria-selected={tab === "params"} className={tab === "params" ? "tab on" : "tab"} onClick={() => { stopLiveMove(); setTab("params"); }}>{t("app.parameters")}</button>
+          <button type="button" role="tab" aria-selected={tab === "docs"} className={tab === "docs" ? "tab on" : "tab"} onClick={() => { stopLiveMove(); setTab("docs"); }}>{t("app.documents")}</button>
         </div>
         <aside className="id-col">
           <h2>{t("app.device")}</h2>
@@ -1103,21 +1122,25 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
               {usesRows ? (
               <table className="param-table">
                 <thead>
-                  <tr><th scope="col">{t("common.name")}</th><th scope="col">{t("common.access")}</th><th scope="col">{t("app.currentValue")}</th><th scope="col">{t("app.targetAction")}</th></tr>
+                  <tr><th scope="col">{t("common.address")}</th><th scope="col">{t("common.name")}</th><th scope="col">{t("common.access")}</th><th scope="col">{t("app.currentValue")}</th><th scope="col">{t("app.targetAction")}</th></tr>
                 </thead>
                 <tbody>
                   {viewParamRows.map(({ row, value }) => {
                     const shown = value?.text ? value.text : value?.value === null || value?.value === undefined ? "" : formatNumber(value.value);
                     const writable = row.access === "rw";
                     const text = viewDrafts[row.id] ?? "";
+                    const baudChoices = row.id === "baud" && row.unit === "bps" ? info.baudrates : null;
                     const edited = text !== "";
-                    const invalid = edited && (text.trim() === "" || !Number.isFinite(Number(text)));
+                    const invalid = baudChoices
+                      ? edited && !baudChoices.includes(Number(text))
+                      : edited && (text.trim() === "" || !Number.isFinite(Number(text)));
                     const status = viewWriteStatus[row.id];
                     const writing = status?.tone === "pending";
                     const feedback = (status?.text ? errorText(status.text) : "") || (invalid ? t("app.enterValidNumber") : edited ? t("app.readyToWrite") : "");
                     const label = lexicon(row, row.name);
                     return (
                       <tr key={row.id} className={edited ? "param-row edited" : "param-row"}>
+                        <td className="addr">{formatAddress(row.address)}</td>
                         <td>{label}</td>
                         <td>{writable ? t("common.readWrite") : t("common.readOnly")}</td>
                         <td className={value?.error ? "value read-error" : "value"}>{value?.error ? t("app.readFailed") : shown === "" ? "--" : <>{shown}{row.unit && <small> {row.unit}</small>}</>}</td>
@@ -1125,11 +1148,21 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                           {writable ? (
                             <div className="write-cell">
                               <div className="write-pair">
-                                <input aria-label={t("app.writeNamed", { name: label })} inputMode="decimal" placeholder={shown || t("app.targetValue")} disabled={writing}
-                                  aria-invalid={invalid} value={text} onChange={(event) => {
-                                    setViewDrafts((prev) => ({ ...prev, [row.id]: event.target.value }));
-                                    setViewWriteStatus((prev) => { const next = { ...prev }; delete next[row.id]; return next; });
-                                  }} />
+                                {baudChoices ? (
+                                  <Select className="baud-input" label={t("app.writeNamed", { name: label })} disabled={writing || !canWrite}
+                                    value={text || (value?.value ?? "")}
+                                    options={baudChoices.map((item) => ({ value: item, label: String(item) }))}
+                                    onChange={(next) => {
+                                      setViewDrafts((prev) => ({ ...prev, [row.id]: next }));
+                                      setViewWriteStatus((prev) => { const nextStatus = { ...prev }; delete nextStatus[row.id]; return nextStatus; });
+                                    }} />
+                                ) : (
+                                  <input aria-label={t("app.writeNamed", { name: label })} inputMode="decimal" placeholder={shown || t("app.targetValue")} disabled={writing}
+                                    aria-invalid={invalid} value={text} onChange={(event) => {
+                                      setViewDrafts((prev) => ({ ...prev, [row.id]: event.target.value }));
+                                      setViewWriteStatus((prev) => { const next = { ...prev }; delete next[row.id]; return next; });
+                                    }} />
+                                )}
                                 <button type="button" className="secondary" disabled={!canWrite || writing || text.trim() === "" || invalid} onClick={() => void writeView(row.id)}>{writing ? t("app.writing") : t("app.write")}</button>
                               </div>
                               {feedback && <span className={`write-status ${status?.tone || (invalid ? "bad" : "draft")}`} role="status">{feedback}</span>}
@@ -1139,7 +1172,7 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                       </tr>
                     );
                   })}
-                  {viewParamRows.length === 0 && <tr><td colSpan={4} className="param-empty">{t("app.noMatchingParametersChangeSearchOr")}</td></tr>}
+                  {viewParamRows.length === 0 && <tr><td colSpan={5} className="param-empty">{t("app.noMatchingParametersChangeSearchOr")}</td></tr>}
                 </tbody>
               </table>
               ) : (
@@ -1159,7 +1192,7 @@ function Workbench({ info, onBack, onMessage }: { info: ExtensionInfo; onBack: (
                     const feedback = (status?.text ? errorText(status.text) : "") || (invalid ? t("app.enterValidNumber") : edited ? t("app.readyToWrite") : "");
                     return (
                       <tr key={register.address} className={edited ? "param-row edited" : "param-row"}>
-                        <td>{register.address}</td>
+                        <td className="addr">{formatAddress(register.address)}</td>
                         <td>{lexicon(register, register.name)}</td>
                         <td>{register.area}</td>
                         <td>{writable ? t("common.readWrite") : t("common.readOnly")}</td>
@@ -1310,6 +1343,11 @@ function commandButtons(info: ExtensionInfo) {
   if (info.operations.factoryReset) buttons.push({ id: "factoryReset", group: "config", label: t("app.factoryReset"), key: "btn.factoryReset" });
   for (const item of info.extraActions ?? []) buttons.push({ id: `extra:${item.id}`, group: "config", label: item.label });
   return buttons;
+}
+
+function formatAddress(address: number | undefined) {
+  if (address == null || !Number.isFinite(address)) return "—";
+  return `${address} (0x${address.toString(16).toUpperCase().padStart(2, "0")})`;
 }
 
 function formatNumber(value: number) {

@@ -4,7 +4,7 @@
 // 用法：
 //   node scripts/sync-sdk-locales.mjs                从子模块 servo_sdk 同步
 //   node scripts/sync-sdk-locales.mjs <sdk 目录>      指定别的路径
-import { copyFile, mkdir, readFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -49,5 +49,10 @@ for (const locale of locales) {
 }
 
 for (const [from, to] of pending) await copyFile(from, to);
+
+const zh = JSON.parse(await readFile(path.join(sdk, "extensions", "i18n", "common", "zh.json"), "utf8"));
+const caps = Object.fromEntries(Object.entries(zh).filter(([key, value]) => key.startsWith("cap.") && typeof value === "string" && value.trim()));
+await writeFile(path.join(target, "zh-CN.json"), `${JSON.stringify({ strings: caps, models: {} }, null, 2)}\n`, "utf8");
+console.log(`zh-CN.json  ${Object.keys(caps).length} 条能力词`);
 
 console.log(`\n已从 ${source} 同步（${catalogVersion}）`);

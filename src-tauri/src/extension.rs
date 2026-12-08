@@ -225,6 +225,10 @@ mod tests {
             .rows
             .iter()
             .any(|item| item.role == "current" && item.chart));
+        assert_eq!(
+            info.rows.iter().find(|item| item.id == "id").unwrap().address,
+            Some(5)
+        );
         assert!(info.operations.move_to.is_some());
         assert!(info.operations.unlock_eprom.is_some());
     }

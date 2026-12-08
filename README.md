@@ -53,7 +53,7 @@ npm run tauri build
 | --- | --- |
 | 应用界面、编辑器及错误提示 | `src/locales/app/<locale>.json` |
 | 官方寄存器、按钮、资料和型号说明 | SDK 的 `extensions/i18n/` |
-| 应用离线使用的 SDK 译文副本 | `src/locales/sdk/` |
+| 应用离线使用的 SDK 译文副本 | `src/locales/sdk/`，由 `extensions/i18n/` 生成，不提交 |
 
 用户选择的语言会保存在本机；首次启动按支持的系统语言匹配，无匹配时回退简体中文。内置词表支持离线使用，联网时可更新 SDK 词条。用户输入的名称、文件名和协议数据保持原值。
 
@@ -79,11 +79,10 @@ https://ceoifung.github.io/servo_sdk/extensions/catalog.json
 
 维护驱动时：
 
-1. 在子模块 `servo_sdk` 里修改型号目录下的 `spec.js`，再运行 `node extensions/build-catalog.mjs` 生成 `extension.js`。发布驱动更新时递增扩展版本号。
+1. 在子模块 `servo_sdk` 里修改型号目录下的 `spec.js`。`extension.js` 不提交；`npm run dev:test` 和 GitHub Pages 会用 `spec.js` 与共用组帧生成它。发布驱动更新时递增扩展版本号。
 2. 为寄存器保留稳定 `id`，为按钮和资料保留稳定 `key`，并在 `extensions/i18n/` 中维护五种语言的词表。
-3. 在 SDK 仓库根目录执行 `node extensions/build-catalog.mjs`，校验并生成目录及词表，不手改生成文件。
-4. 提交到 SDK 的 `main` 分支，由 GitHub Pages 工作流生成并发布官方订阅。
-5. 在软件中检查扩展更新。应用仓库需要更新离线译文时，再执行上面的同步命令。
+3. 提交到 SDK 的 `main` 分支。`catalog.json`、`extensions/locales/` 和 `extension.js` 不提交，GitHub Pages 会生成并发布。
+4. 在软件中检查扩展更新。软件构建和 `npm run dev:test` 会把译文生成到 `src/locales/sdk/`，这份副本也不提交。
 
 新型号请向 SDK 仓库提交 Pull Request，合并并发布后才会出现在官方订阅中。驱动更新与软件更新相互独立；修改 Rust 或应用界面需要发布新版软件。
 

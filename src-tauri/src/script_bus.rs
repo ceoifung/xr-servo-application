@@ -349,6 +349,7 @@ pub fn parameter_rows(catalog: &[ViewRow], value: &Value) -> Result<Vec<Paramete
                 fill_row(
                     &ViewRow {
                         id: id.to_string(),
+                        address: None,
                         name: item
                             .get("name")
                             .and_then(Value::as_str)
@@ -701,6 +702,7 @@ mod tests {
         let catalog = vec![
             ViewRow {
                 id: "centerOffset".into(),
+                address: Some(0x13),
                 name: "中位偏移".into(),
                 access: "rw".into(),
                 unit: "°".into(),
@@ -711,6 +713,7 @@ mod tests {
             },
             ViewRow {
                 id: "product".into(),
+                address: None,
                 name: "产品信息".into(),
                 access: "r".into(),
                 unit: String::new(),

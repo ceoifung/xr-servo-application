@@ -1,4 +1,6 @@
 node_modules
+# 由 servo_sdk 词表生成，vite 构建和 npm run dev:test 会重建
+src/locales/sdk/
 dist
 site
 src-tauri/target

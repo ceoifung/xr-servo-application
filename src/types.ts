@@ -89,6 +89,7 @@ export interface ExtensionInfo {
 export interface ViewRow {
   id: string;
   name: string;
+  address?: number;
   access: string;
   unit: string;
   role?: string;
