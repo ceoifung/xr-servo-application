@@ -71,6 +71,8 @@ npm run i18n:sync-sdk -- D:/XiaoRPro/servo_sdk
 
 **正式驱动源是 [servo_sdk](https://github.com/ceoifung/servo_sdk)**，以子模块放在 `servo_sdk/`。软件加载的是其中的 `extensions/`，不是本仓库另存的一份。
 
+添加新型号时，安装 [servo-dev-skill](https://github.com/ceoifung/servo-dev-skill)，然后让 AI 生成扩展。克隆后在 Windows 运行 `scripts/install.ps1`，macOS 和 Linux 运行 `scripts/install.sh`，技能会挂到 Cursor、Claude Code、Codex 等 agent 上。对话里说「帮我加一个舵机型号」，AI 会询问必要信息、生成扩展，并检查能否加载。再说「帮我提起 Pull Request」，AI 会向 [servo_sdk](https://github.com/ceoifung/servo_sdk) 打开 Pull Request，而不是改技能里的那份子模块。自定义帧的 `extension.js` 在本软件用「导入扩展包」打开。
+
 官方订阅地址：
 
 ```text
