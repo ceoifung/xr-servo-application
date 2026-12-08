@@ -5565,7 +5565,7 @@ dependencies = [
 
 [[package]]
 name = "xr-servo-tauri"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "boa_engine",
  "open",
